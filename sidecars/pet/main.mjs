@@ -1,0 +1,1353 @@
+/**
+ * Antigravity Pet Sidecar Backend
+ *
+ * 100% official Antigravity Sidecar Web UI (zero host patching):
+ * - Auto-discovers Codex Pets (~/.codex/pets/*), hatched Antigravity pets, and built-in original pixel pets
+ * - Reads live agent lifecycle from hook_state.json + transcript.jsonl + native swarm members.json
+ * - Tracks multi-agent subagents & swarm workers so each spawns its own pet (click -> toggleConversation)
+ * - Persists XP, level, affinity, treats fed, active pet, and scene preference in PLUGIN_DATA
+ */
+
+import { execFileSync, spawn } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { createServer } from 'node:http';
+import { homedir } from 'node:os';
+import { basename, dirname, extname, join, normalize, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = join(__dirname, 'public');
+const HOME_DIR = homedir();
+const BIND_HOST = '127.0.0.1';
+
+const PORT = Number.parseInt(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || process.env.PORT || '0', 10);
+const UI_TOKEN = process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '';
+const ID_RE = /^[0-9a-f-]{8,}$/i;
+let ACTIVE_PORT = PORT;
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.webp': 'image/webp',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+};
+
+// ---------------------------------------------------------------------------
+// Load official sidecar_sdk preload.js (with standalone browser fallback)
+// ---------------------------------------------------------------------------
+function loadPreloadJs() {
+  const candidates = [];
+  try {
+    candidates.push(fileURLToPath(import.meta.resolve('sidecar_sdk/preload.js')));
+  } catch {
+    // standalone mode
+  }
+  candidates.push(join(HOME_DIR, '.gemini', 'config', 'node_modules', 'sidecar_sdk', 'preload.js'));
+  for (const p of candidates) {
+    if (p && existsSync(p)) {
+      try {
+        return readFileSync(p, 'utf8');
+      } catch {
+        // continue
+      }
+    }
+  }
+  return `(function(){
+  const params = new URLSearchParams(location.search);
+  const token = params.get('token') || '';
+  const conversationId = params.get('conversationId') || '';
+  window.sidecar = {
+    conversationId,
+    fetch(url, opts = {}) {
+      const headers = new Headers(opts.headers || {});
+      if (!headers.has('Content-Type') && opts.body) headers.set('Content-Type', 'application/json');
+      if (token) headers.set('X-Sidecar-Token', token);
+      return fetch(url, { ...opts, headers });
+    },
+    async getWorkspaceUris() { return []; },
+    onWorkspaceChange() { return () => {}; },
+    agent: { async sendMessage() { return {}; }, async startConversation() { return {}; }, async getConversationMetadata() { return {}; } },
+    ui: { toggleAuxPane() {}, toggleConversation() {}, addArtifactComment() {} },
+    auth: { requestCredentialRefresh() {} }
+  };
+})();`;
+}
+
+const PRELOAD_JS = loadPreloadJs();
+
+// ---------------------------------------------------------------------------
+// Data directories & persistent pet profile store
+// ---------------------------------------------------------------------------
+function getPersistentDataDir() {
+  const dir = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR
+    ? resolve(process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR)
+    : join(HOME_DIR, '.gemini', 'antigravity', 'sidecar_data', 'antigravity-pet', 'pet', 'data');
+  try {
+    mkdirSync(dir, { recursive: true });
+  } catch {
+    // ignore
+  }
+  return dir;
+}
+
+function getHookDataDirs() {
+  const dirs = [getPersistentDataDir()];
+  // Plugin hooks get PLUGIN_DATA (often under ~/.gemini/antigravity/plugin_data/antigravity-pet or sidecar_data)
+  const candidates = [
+    process.env.PLUGIN_DATA,
+    join(HOME_DIR, '.gemini', 'antigravity', 'plugin_data', 'antigravity-pet'),
+    join(HOME_DIR, '.gemini', 'config', 'plugin_data', 'antigravity-pet'),
+    join(HOME_DIR, '.gemini', 'antigravity', 'sidecar_data', 'antigravity-pet', 'pet', 'data'),
+  ];
+  for (const c of candidates) {
+    if (c && !dirs.includes(c)) dirs.push(c);
+  }
+  return dirs;
+}
+
+function resolveAppDataDirs() {
+  const dirs = [];
+  const execData = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
+  if (execData) {
+    let cur = resolve(execData);
+    for (let i = 0; i < 6; i++) {
+      if (existsSync(join(cur, 'brain'))) {
+        dirs.push(cur);
+        break;
+      }
+      const parent = dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+  }
+  for (const d of [
+    join(HOME_DIR, '.gemini', 'antigravity'),
+    join(HOME_DIR, '.gemini', 'antigravity-ide'),
+    join(HOME_DIR, '.gemini', 'antigravity-cli'),
+  ]) {
+    if (!dirs.includes(d) && existsSync(join(d, 'brain'))) dirs.push(d);
+  }
+  return dirs;
+}
+
+function findBrainConvDir(conversationId) {
+  if (!conversationId || !ID_RE.test(conversationId)) return null;
+  for (const appData of resolveAppDataDirs()) {
+    const candidate = join(appData, 'brain', conversationId);
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+function readProfile() {
+  const file = join(getPersistentDataDir(), 'profile.json');
+  const defaults = {
+    activePetId: '', // empty => auto-pick first Codex pet if installed, else built-in 'mochi'
+    scene: 'desk',   // 'desk' | 'garden' | 'night'
+    xp: 0,
+    affinity: 50,
+    treatsFed: 0,
+    petsGiven: 0,
+    soundEnabled: false,
+    showSubagents: true,
+    seenStepCount: {},
+  };
+  try {
+    const raw = JSON.parse(readFileSync(file, 'utf8'));
+    return { ...defaults, ...raw };
+  } catch {
+    return defaults;
+  }
+}
+
+function writeProfile(profile) {
+  const file = join(getPersistentDataDir(), 'profile.json');
+  const tmp = `${file}.tmp.${process.pid}`;
+  writeFileSync(tmp, JSON.stringify(profile, null, 2), 'utf8');
+  renameSync(tmp, file);
+}
+
+// ---------------------------------------------------------------------------
+// Pet Roster Discovery: Built-in Original Pixel Pets + Codex Pets + Hatched Pets
+// ---------------------------------------------------------------------------
+const BUILTIN_PETS = [
+  {
+    id: 'builtin:mochi',
+    displayName: 'Mochi',
+    displayNameZh: '麻薯猫',
+    description: 'Cozy pixel calico cat with a tiny laptop, loupe, and sunny desk naps.',
+    descriptionZh: '自带迷你笔记本与放大镜的像素三花猫，摸鱼时爱打盹',
+    source: 'builtin',
+    kind: 'procedural',
+    species: 'cat',
+    accent: '#f59e0b',
+  },
+  {
+    id: 'builtin:bibo',
+    displayName: 'Bibo',
+    displayNameZh: '小比波',
+    description: 'Expressive mini pixel astro-bot with glowing visor and hover thrusters.',
+    descriptionZh: '屏幕会变表情的像素宇航小机器人，悬浮推进超灵动',
+    source: 'builtin',
+    kind: 'procedural',
+    species: 'bot',
+    accent: '#3b82f6',
+  },
+  {
+    id: 'builtin:kuro',
+    displayName: 'Kuro',
+    displayNameZh: '小柴柴',
+    description: 'Energetic pixel Shiba Inu that wags wildly and wears shades on victory.',
+    descriptionZh: '测试全绿就疯狂摇尾巴、通关戴墨镜的活力像素柴犬',
+    source: 'builtin',
+    kind: 'procedural',
+    species: 'shiba',
+    accent: '#f97316',
+  },
+  {
+    id: 'builtin:pip',
+    displayName: 'Pip',
+    displayNameZh: '皮普企鹅',
+    description: 'Calm pixel penguin in a scarf that waddles across your desk.',
+    descriptionZh: '围着小红围巾的淡定像素企鹅，陪你稳稳上线不慌张',
+    source: 'builtin',
+    kind: 'procedural',
+    species: 'penguin',
+    accent: '#06b6d4',
+  },
+];
+
+// Registry of discovered sprite pet files on disk: id -> { dir, spritesheetFullPath, meta }
+let discoveredSpriteMap = new Map();
+
+function getPetScanRoots() {
+  const roots = [
+    { dir: join(HOME_DIR, '.codex', 'pets'), source: 'codex' },
+    { dir: join(getPersistentDataDir(), 'pets'), source: 'hatched' },
+    { dir: join(HOME_DIR, '.gemini', 'config', 'pets'), source: 'custom' },
+  ];
+  return roots;
+}
+
+function discoverAllPets() {
+  const sprites = [];
+  const nextMap = new Map();
+
+  for (const { dir: rootDir, source } of getPetScanRoots()) {
+    if (!existsSync(rootDir)) continue;
+    let entries;
+    try {
+      entries = readdirSync(rootDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
+      const petDir = join(rootDir, ent.name);
+      const manifestPath = join(petDir, 'pet.json');
+      if (!existsSync(manifestPath)) continue;
+      let meta;
+      try {
+        meta = JSON.parse(readFileSync(manifestPath, 'utf8'));
+      } catch {
+        continue;
+      }
+      const relSheet = meta.spritesheetPath || 'spritesheet.webp';
+      let sheetPath = resolve(petDir, relSheet);
+      if (!existsSync(sheetPath)) {
+        const pngFallback = join(petDir, 'spritesheet.png');
+        const webpFallback = join(petDir, 'spritesheet.webp');
+        if (existsSync(pngFallback)) sheetPath = pngFallback;
+        else if (existsSync(webpFallback)) sheetPath = webpFallback;
+        else continue;
+      }
+      if (!sheetPath.startsWith(petDir)) continue; // path traversal guard
+
+      const rawId = String(meta.id || ent.name).replace(/[^a-zA-Z0-9_-]/g, '-');
+      const id = `${source}:${rawId}`;
+      const spriteVersion = Number(meta.spriteVersionNumber || meta.version || 2);
+      const item = {
+        id,
+        rawId,
+        displayName: meta.displayName || meta.name || ent.name,
+        description: meta.description || `${source} spritesheet companion`,
+        source,
+        kind: 'spritesheet',
+        spriteVersion,
+        gazeAnchor: meta.gazeAnchor || { x: 0.5, y: 0.3 },
+        animation: meta.animation || null,
+        sheetUrl: `/api/pets/sheet?id=${encodeURIComponent(id)}`,
+        accent: source === 'codex' ? '#8b5cf6' : '#10b981',
+      };
+      nextMap.set(id, { dir: petDir, sheetPath, item });
+      sprites.push(item);
+    }
+  }
+
+  discoveredSpriteMap = nextMap;
+  // Put discovered Codex & Hatched pets first so users with ~/.codex/pets see them immediately!
+  return [...sprites, ...BUILTIN_PETS];
+}
+
+// ---------------------------------------------------------------------------
+// Live Agent Lifecycle + Subagent / Swarm Reader (read-only)
+// ---------------------------------------------------------------------------
+const transcriptCache = new Map(); // convId -> { mtimeMs, size, parsed }
+
+function classifyToolMood(toolName) {
+  const n = String(toolName || '').toLowerCase();
+  if (!n) return 'working';
+  if (/read_file|view_file|search|batch_search|quick_outline|read_slices|list_|grep|find|browser/.test(n)) {
+    return 'review';
+  }
+  if (/ask_question|wait|schedule/.test(n)) return 'waiting';
+  return 'working';
+}
+
+function shortToolLabel(toolName, args) {
+  const n = String(toolName || '');
+  if (!n) return '';
+  if (n.includes('read_file') || n.includes('edit_file') || n.includes('write_file')) {
+    const raw = String(args?.Path || args?.path || '').replace(/^"|"$/g, '');
+    if (raw) return `${n.replace(/_/g, ' ')}: ${basename(raw)}`;
+  }
+  if (n === 'run_command') {
+    const summary = String(args?.toolSummary || '').replace(/^"|"$/g, '');
+    if (summary) return summary;
+  }
+  if (n === 'update_focus') {
+    const f = String(args?.focus || '').replace(/^"|"$/g, '');
+    if (f) return f;
+  }
+  return n.replace(/^mcp_[^_]+_/, '').replace(/_/g, ' ');
+}
+
+function parseTranscriptState(convId) {
+  const brainDir = findBrainConvDir(convId);
+  if (!brainDir) return null;
+  const tp = join(brainDir, '.system_generated', 'logs', 'transcript.jsonl');
+  if (!existsSync(tp)) return null;
+
+  let st;
+  try {
+    st = statSync(tp);
+  } catch {
+    return null;
+  }
+  const cached = transcriptCache.get(convId);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+    return cached.parsed;
+  }
+
+  let mood = 'idle';
+  let activity = '';
+  let lastText = '';
+  let waitingForUser = false;
+  let stepCount = 0;
+  let totalOutputTokens = 0;
+  let toolCallsCount = 0;
+  let lastUpdatedMs = st.mtimeMs;
+  const subagents = new Map(); // subConvId -> { conversationId, role, typeName }
+
+  try {
+    const raw = readFileSync(tp, 'utf8');
+    const lines = raw.split('\n');
+    let lastStep = null;
+    let lastPendingRole = '';
+    let lastPendingType = '';
+
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      let obj;
+      try {
+        obj = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      stepCount++;
+      lastStep = obj;
+
+      if (typeof obj.output_tokens === 'number') {
+        totalOutputTokens += obj.output_tokens;
+      }
+
+      if (obj.type === 'PLANNER_RESPONSE') {
+        if (typeof obj.response === 'string' && obj.response.trim()) {
+          lastText = obj.response.replace(/\s+/g, ' ').trim().slice(0, 140);
+        } else if (typeof obj.content === 'string' && obj.content.trim()) {
+          lastText = obj.content.replace(/\s+/g, ' ').trim().slice(0, 140);
+        }
+        if (Array.isArray(obj.tool_calls)) {
+          for (const tc of obj.tool_calls) {
+            toolCallsCount++;
+            const name = tc?.name || '';
+            const args = tc?.args || {};
+            if (name === 'invoke_subagent') {
+              lastPendingRole = String(args.Role || args.role || 'Subagent').replace(/^"|"$/g, '');
+              lastPendingType = String(args.TypeName || args.typeName || '').replace(/^"|"$/g, '');
+            }
+          }
+        }
+      }
+
+      // Capture spawned subagent conversationId from invoke_subagent tool output
+      if (obj.type === 'GENERIC' && typeof obj.content === 'string' && obj.content.includes('Created the following subagent')) {
+        const m = /"conversationId"\s*:\s*"([0-9a-f-]{8,})"/i.exec(obj.content);
+        if (m) {
+          subagents.set(m[1], {
+            conversationId: m[1],
+            role: lastPendingRole || 'Subagent',
+            typeName: lastPendingType || 'agent',
+          });
+          lastPendingRole = '';
+        }
+      }
+    }
+
+    const ageMs = Date.now() - lastUpdatedMs;
+    if (lastStep) {
+      const contentStr = String(lastStep.content || '');
+      if (/RESOURCE_EXHAUSTED|quota|429/i.test(contentStr) && lastStep.type === 'ERROR_MESSAGE') {
+        mood = 'sleeping';
+        activity = 'Quota rest...';
+      } else if (lastStep.type === 'ERROR_MESSAGE' || lastStep.status === 'ERROR') {
+        mood = 'failed';
+        activity = 'Hit an error';
+      } else if (lastStep.type === 'PLANNER_RESPONSE') {
+        if (Array.isArray(lastStep.tool_calls) && lastStep.tool_calls.length > 0) {
+          const lastTc = lastStep.tool_calls[lastStep.tool_calls.length - 1];
+          if (lastTc.name === 'ask_question') {
+            waitingForUser = true;
+            mood = 'waiting';
+            activity = 'Waiting for your answer...';
+          } else {
+            mood = ageMs > 45000 ? 'waiting' : classifyToolMood(lastTc.name);
+            activity = shortToolLabel(lastTc.name, lastTc.args);
+          }
+        } else if (lastStep.status === 'RUNNING' || ageMs < 6000) {
+          mood = 'waiting';
+          activity = 'Thinking...';
+        } else if (ageMs < 20000) {
+          mood = 'jumping';
+          activity = 'Done!';
+        } else {
+          mood = 'idle';
+          activity = '';
+        }
+      } else if (lastStep.type === 'USER_INPUT') {
+        mood = ageMs < 20000 ? 'waiting' : 'idle';
+        activity = ageMs < 20000 ? 'Reading your prompt...' : '';
+      } else if (lastStep.type === 'GENERIC') {
+        if (/Command exited with code [1-9]/.test(contentStr) && ageMs < 15000) {
+          mood = 'failed';
+          activity = 'Command failed';
+        } else if (ageMs < 25000) {
+          mood = 'working';
+          activity = 'Processing tool output...';
+        } else {
+          mood = 'idle';
+        }
+      }
+    }
+  } catch {
+    // ignore parse failure
+  }
+
+  // Also check native swarm roster if present!
+  const swarmMembersPath = join(brainDir, '.system_generated', 'swarm', 'members.json');
+  if (existsSync(swarmMembersPath)) {
+    try {
+      const swarm = JSON.parse(readFileSync(swarmMembersPath, 'utf8'));
+      const members = swarm?.members || {};
+      for (const [name, info] of Object.entries(members)) {
+        if (!info?.conversation_id || info.conversation_id === convId || info.killed) continue;
+        subagents.set(info.conversation_id, {
+          conversationId: info.conversation_id,
+          role: name,
+          typeName: info.role || 'swarm',
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const parsed = {
+    conversationId: convId,
+    mood,
+    activity,
+    lastText,
+    waitingForUser,
+    stepCount,
+    totalOutputTokens,
+    toolCallsCount,
+    updatedAt: lastUpdatedMs,
+    subagents: [...subagents.values()].slice(-6),
+  };
+  transcriptCache.set(convId, { mtimeMs: st.mtimeMs, size: st.size, parsed });
+  return parsed;
+}
+
+function readLatestHookState(convId) {
+  let best = null;
+  for (const dir of getHookDataDirs()) {
+    const file = join(dir, 'hook_state.json');
+    if (!existsSync(file)) continue;
+    try {
+      const store = JSON.parse(readFileSync(file, 'utf8'));
+      const rec = store?.conversations?.[convId];
+      if (rec && (!best || (rec.updatedAt || 0) > (best.updatedAt || 0))) {
+        best = rec;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return best;
+}
+
+function readAllHookStates() {
+  const merged = new Map();
+  for (const dir of getHookDataDirs()) {
+    const file = join(dir, 'hook_state.json');
+    if (!existsSync(file)) continue;
+    try {
+      const store = JSON.parse(readFileSync(file, 'utf8'));
+      for (const [cid, rec] of Object.entries(store?.conversations || {})) {
+        if (!ID_RE.test(cid) || !rec) continue;
+        const prev = merged.get(cid);
+        if (!prev || (rec.updatedAt || 0) > (prev.updatedAt || 0)) {
+          merged.set(cid, rec);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return merged;
+}
+
+// ---------------------------------------------------------------------------
+// Official ConversationService Multi-Session Tracker + Codex-Style Alerts
+// ---------------------------------------------------------------------------
+let lsConvCache = { ts: 0, list: [] };
+let alertsSeeded = false;
+const prevSessionSnapshot = new Map(); // convId -> { running, waiting, subIds: Set }
+const recentAlerts = []; // [{ id, ts, kind, conversationId, parentConversationId?, title, text }]
+let alertSeq = 1;
+
+function pushAlert(alert) {
+  recentAlerts.unshift({ id: alertSeq++, ts: Date.now(), ...alert });
+  if (recentAlerts.length > 12) recentAlerts.length = 12;
+}
+
+async function fetchLsConversations() {
+  const now = Date.now();
+  if (now - lsConvCache.ts < 1200 && lsConvCache.list.length > 0) {
+    return lsConvCache.list;
+  }
+  const lsAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const csrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
+  if (!lsAddr || !csrf) return [];
+
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 900);
+    const res = await fetch(`http://${lsAddr}/product.v1.ConversationService/ListConversations`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Connect-Protocol-Version': '1',
+        'x-antigravity-csrf-token': csrf,
+      },
+      body: JSON.stringify({ pageSize: 12, includeArchived: false }),
+      signal: ctrl.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return lsConvCache.list;
+    const data = await res.json();
+    const convs = Array.isArray(data?.conversations) ? data.conversations : [];
+    lsConvCache = { ts: now, list: convs };
+    return convs;
+  } catch {
+    return lsConvCache.list;
+  }
+}
+
+async function buildMultiSessionsState(focusConvId, showSubagents = true) {
+  const now = Date.now();
+  const hookMap = readAllHookStates();
+  const lsList = await fetchLsConversations();
+
+  const rawItems = [];
+  const seenIds = new Set();
+
+  for (const c of lsList) {
+    if (!c?.id || seenIds.has(c.id)) continue;
+    seenIds.add(c.id);
+    rawItems.push({
+      id: c.id,
+      title: c.annotations?.title || c.state?.summary || `Session ${c.id.slice(0, 6)}`,
+      projectId: c.metadata?.projectId || '',
+      runState: c.state?.runState || 'RUN_STATE_IDLE',
+      updateTimeMs: c.state?.updateTime ? Date.parse(c.state.updateTime) || 0 : 0,
+    });
+  }
+
+  // Fallback for standalone mode / brand-new hook sessions not yet in cached ListConversations
+  if (rawItems.length === 0) {
+    for (const [cid, rec] of hookMap.entries()) {
+      if (seenIds.has(cid)) continue;
+      seenIds.add(cid);
+      rawItems.push({
+        id: cid,
+        title: `Session ${cid.slice(0, 8)}`,
+        projectId: '',
+        runState: (now - (rec.updatedAt || 0) < 12000 && rec.lastEvent !== 'Stop') ? 'RUN_STATE_RUNNING' : 'RUN_STATE_IDLE',
+        updateTimeMs: rec.updatedAt || 0,
+      });
+    }
+  }
+
+  const sessions = [];
+  let runningCount = 0;
+  let waitingCount = 0;
+  let subagentsRunningCount = 0;
+
+  for (const item of rawItems.slice(0, 10)) {
+    const tr = parseTranscriptState(item.id);
+    const hk = hookMap.get(item.id);
+    const hkAge = hk ? now - (hk.updatedAt || 0) : Infinity;
+    const trAge = tr ? now - (tr.updatedAt || 0) : Infinity;
+
+    const hookRunning = Boolean(hk && hkAge < 15000 && hk.lastEvent !== 'Stop');
+    const lsRunning = item.runState === 'RUN_STATE_RUNNING' || item.runState === 'RUN_STATE_CANCELLING';
+    const running = lsRunning || hookRunning;
+    const waiting = Boolean(tr?.waitingForUser && (running || trAge < 180000));
+
+    let mood = 'idle';
+    let activity = '';
+    if (hk && hkAge < trAge && hkAge < 25000) {
+      mood = hk.mood || 'idle';
+      activity = hk.activity || '';
+    } else if (tr) {
+      mood = tr.mood || 'idle';
+      activity = tr.activity || '';
+    }
+    if (running && (mood === 'idle' || mood === 'jumping')) {
+      mood = 'working';
+      activity = activity || 'Working...';
+    }
+
+    const updatedAt = Math.max(item.updateTimeMs || 0, hk?.updatedAt || 0, tr?.updatedAt || 0);
+    const completedRecent = !running && (
+      (hk?.lastEvent === 'Stop' && hkAge < 180000) ||
+      (!hk && trAge < 90000 && (tr?.stepCount || 0) > 0)
+    );
+    const hasError = mood === 'failed' && Math.min(hkAge, trAge) < 60000;
+
+    let status = 'idle';
+    if (waiting) status = 'waiting';
+    else if (running) status = 'running';
+    else if (hasError) status = 'error';
+    else if (completedRecent) status = 'completed';
+
+    if (running) runningCount++;
+    if (waiting) waitingCount++;
+
+    // Build enriched subagents for this session
+    const subList = [];
+    if (tr?.subagents?.length) {
+      for (let i = 0; i < tr.subagents.length; i++) {
+        const sub = tr.subagents[i];
+        const subTr = parseTranscriptState(sub.conversationId);
+        const subHk = hookMap.get(sub.conversationId);
+        const subHkAge = subHk ? now - (subHk.updatedAt || 0) : Infinity;
+        const subTrAge = subTr ? now - (subTr.updatedAt || 0) : Infinity;
+        const subActive = (subHk && subHkAge < 20000 && subHk.lastEvent !== 'Stop') || (subTrAge < 25000 && subTr?.mood && subTr.mood !== 'idle' && subTr.mood !== 'jumping');
+        let subMood = (subHk && subHkAge < subTrAge) ? (subHk.mood || 'idle') : (subTr?.mood || 'idle');
+        if (!subActive && subMood !== 'idle' && Math.min(subHkAge, subTrAge) > 30000) {
+          subMood = 'idle';
+        }
+        if (subActive) subagentsRunningCount++;
+        const fallbackPet = BUILTIN_PETS[i % BUILTIN_PETS.length];
+        subList.push({
+          conversationId: sub.conversationId,
+          parentConversationId: item.id,
+          role: sub.role,
+          typeName: sub.typeName,
+          mood: subMood,
+          activity: subActive ? (subHk?.activity || subTr?.activity || 'Running...') : '',
+          lastText: subTr?.lastText || '',
+          petId: fallbackPet.id,
+          active: Boolean(subActive),
+          updatedAt: Math.max(subHk?.updatedAt || 0, subTr?.updatedAt || 0),
+        });
+      }
+    }
+
+    // Detect live Codex-style transitions!
+    const prev = prevSessionSnapshot.get(item.id);
+    const curSubIds = new Set(subList.map((s) => s.conversationId));
+    if (alertsSeeded && prev) {
+      if (prev.running && !running) {
+        if (hasError) {
+          pushAlert({
+            kind: 'error',
+            conversationId: item.id,
+            title: item.title,
+            text: activity || '执行遇到报错',
+          });
+        } else {
+          pushAlert({
+            kind: 'completed',
+            conversationId: item.id,
+            title: item.title,
+            text: tr?.lastText || '任务已完成！',
+          });
+        }
+      } else if (!prev.waiting && waiting) {
+        pushAlert({
+          kind: 'waiting',
+          conversationId: item.id,
+          title: item.title,
+          text: '等待你的确认或回复',
+        });
+      }
+      for (const s of subList) {
+        if (!prev.subIds.has(s.conversationId)) {
+          pushAlert({
+            kind: 'subagent',
+            conversationId: s.conversationId,
+            parentConversationId: item.id,
+            title: s.role,
+            text: `子 Agent 已加入 · ${item.title}`,
+          });
+        }
+      }
+    }
+    prevSessionSnapshot.set(item.id, { running, waiting, subIds: curSubIds });
+
+    sessions.push({
+      id: item.id,
+      title: item.title,
+      projectId: item.projectId,
+      running,
+      waiting,
+      status,
+      mood,
+      activity: running || waiting || hasError ? activity : (tr?.lastText || ''),
+      lastText: tr?.lastText || '',
+      updatedAt,
+      isFocused: item.id === focusConvId,
+      subagents: showSubagents ? subList : [],
+    });
+  }
+
+  alertsSeeded = true;
+
+  // Sort: running/waiting first, then most recently updated
+  sessions.sort((a, b) => {
+    const aPri = a.running || a.waiting ? 1 : 0;
+    const bPri = b.running || b.waiting ? 1 : 0;
+    if (aPri !== bPri) return bPri - aPri;
+    return (b.updatedAt || 0) - (a.updatedAt || 0);
+  });
+
+  return {
+    sessions: sessions.slice(0, 8),
+    summary: {
+      total: rawItems.length,
+      running: runningCount,
+      waiting: waitingCount,
+      subagentsRunning: subagentsRunningCount,
+      bridgeConnected: uiBridgeClients.size > 0,
+    },
+    alerts: recentAlerts.slice(0, 5),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Sidecar <-> Overlay Instant UI Bridge (SSE for <5ms toggleConversation!)
+// ---------------------------------------------------------------------------
+const uiBridgeClients = new Map(); // res -> { id, visible, ts }
+let bridgeSeq = 1;
+
+function broadcastFocusConversation(conversationId, parentConversationId = '') {
+  if (!conversationId) return 0;
+  // Pick best connected Sidecar host client (prefer visible pane, else newest background 0x0 frame)
+  let chosen = null;
+  for (const [clientRes, meta] of uiBridgeClients.entries()) {
+    if (clientRes.writableEnded) {
+      uiBridgeClients.delete(clientRes);
+      continue;
+    }
+    if (!chosen || (meta.visible && !chosen.meta.visible) || meta.ts > chosen.meta.ts) {
+      chosen = { res: clientRes, meta };
+    }
+  }
+  if (!chosen) return 0;
+  const payload = JSON.stringify({
+    type: 'focus-conversation',
+    conversationId,
+    parentConversationId,
+    ts: Date.now(),
+  });
+  try {
+    chosen.res.write(`data: ${payload}\n\n`);
+    return 1;
+  } catch {
+    uiBridgeClients.delete(chosen.res);
+    return 0;
+  }
+}
+
+async function buildLiveSnapshot(convId) {
+  const pets = discoverAllPets();
+  const profile = readProfile();
+
+  // Default to first discovered Codex/hatched pet if user hasn't picked one yet!
+  if (!profile.activePetId || !pets.some((p) => p.id === profile.activePetId)) {
+    profile.activePetId = pets[0]?.id || 'builtin:mochi';
+  }
+
+  const multi = await buildMultiSessionsState(convId, profile.showSubagents !== false);
+
+  // If convId wasn't specified or another session is actively running, pick smart focus
+  let effectiveConvId = convId;
+  if (!effectiveConvId && multi.sessions.length > 0) {
+    effectiveConvId = multi.sessions[0].id;
+  }
+
+  const transcript = effectiveConvId ? parseTranscriptState(effectiveConvId) : null;
+  const hookState = effectiveConvId ? readLatestHookState(effectiveConvId) : null;
+  const focusedSession = multi.sessions.find((s) => s.id === effectiveConvId);
+
+  // Merge hook state + transcript + live ConversationService runState
+  let mood = 'idle';
+  let activity = '';
+  const now = Date.now();
+
+  const hookAge = hookState ? now - (hookState.updatedAt || 0) : Infinity;
+  const trAge = transcript ? now - (transcript.updatedAt || 0) : Infinity;
+
+  if (hookState && hookAge < trAge && hookAge < 25000) {
+    mood = hookState.mood || 'idle';
+    activity = hookState.activity || '';
+  } else if (transcript) {
+    mood = transcript.mood || 'idle';
+    activity = transcript.activity || '';
+  }
+  if (focusedSession?.running && (mood === 'idle' || mood === 'jumping')) {
+    mood = 'working';
+    activity = activity || focusedSession.title;
+  }
+
+  // Expire celebratory/waving/failed states gracefully back to idle after a short beat
+  const freshestAge = Math.min(hookAge, trAge);
+  if (!focusedSession?.running) {
+    if ((mood === 'jumping' || mood === 'waving') && freshestAge > 9000) {
+      mood = 'idle';
+      activity = '';
+    } else if (mood === 'failed' && freshestAge > 18000) {
+      mood = 'idle';
+      activity = '';
+    } else if (mood !== 'idle' && mood !== 'sleeping' && freshestAge > 60000) {
+      mood = 'idle';
+      activity = '';
+    }
+  }
+
+  // Award real coding XP when new steps land in this conversation!
+  if (effectiveConvId && transcript && transcript.stepCount > 0) {
+    const seenMap = profile.seenStepCount || {};
+    const hasSeen = Object.prototype.hasOwnProperty.call(seenMap, effectiveConvId);
+    const prevSteps = Number(seenMap[effectiveConvId] || 0);
+    if (!hasSeen) {
+      const initDelta = trAge <= 120000 ? Math.min(12, transcript.stepCount) : 0;
+      if (initDelta > 0) profile.xp = (profile.xp || 0) + initDelta * 6;
+      profile.seenStepCount = { ...seenMap, [effectiveConvId]: transcript.stepCount };
+      try {
+        writeProfile(profile);
+      } catch {
+        // ignore
+      }
+    } else if (transcript.stepCount > prevSteps) {
+      const delta = Math.min(50, transcript.stepCount - prevSteps);
+      profile.xp = (profile.xp || 0) + delta * 6;
+      profile.seenStepCount = { ...seenMap, [effectiveConvId]: transcript.stepCount };
+      try {
+        writeProfile(profile);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const companions = (profile.showSubagents !== false && focusedSession?.subagents)
+    ? focusedSession.subagents
+    : [];
+
+  const level = Math.floor(Math.sqrt((profile.xp || 0) / 35)) + 1;
+  const curLevelXp = Math.pow(level - 1, 2) * 35;
+  const nextLevelXp = Math.pow(level, 2) * 35;
+
+  return {
+    conversationId: effectiveConvId || null,
+    mood,
+    activity,
+    stats: {
+      xp: profile.xp || 0,
+      level,
+      levelProgress: nextLevelXp > curLevelXp ? (profile.xp - curLevelXp) / (nextLevelXp - curLevelXp) : 0,
+      affinity: profile.affinity ?? 50,
+      treatsFed: profile.treatsFed || 0,
+      petsGiven: profile.petsGiven || 0,
+      sessionSteps: transcript?.stepCount || 0,
+      sessionTokens: transcript?.totalOutputTokens || 0,
+      sessionTools: transcript?.toolCallsCount || 0,
+    },
+    profile: {
+      activePetId: profile.activePetId,
+      scene: profile.scene || 'desk',
+      showSubagents: profile.showSubagents !== false,
+      soundEnabled: Boolean(profile.soundEnabled),
+    },
+    pets,
+    companions,
+    sessions: multi.sessions,
+    sessionSummary: multi.summary,
+    alerts: multi.alerts,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Active Conversation Auto-Resolution (for frameless floating overlay mode)
+// ---------------------------------------------------------------------------
+function resolveActiveConversationId() {
+  const recs = [];
+  for (const dir of getHookDataDirs()) {
+    const file = join(dir, 'hook_state.json');
+    if (!existsSync(file)) continue;
+    try {
+      const store = JSON.parse(readFileSync(file, 'utf8'));
+      for (const [cid, rec] of Object.entries(store?.conversations || {})) {
+        if (!ID_RE.test(cid)) continue;
+        recs.push({ cid, updatedAt: Number(rec?.updatedAt || 0) });
+      }
+    } catch {
+      // ignore
+    }
+  }
+  recs.sort((a, b) => b.updatedAt - a.updatedAt);
+
+  // If newest hook entry is a subagent of a recently active parent, follow the parent
+  if (recs.length > 0 && Date.now() - recs[0].updatedAt < 30 * 60 * 1000) {
+    const topId = recs[0].cid;
+    for (let i = 1; i < Math.min(recs.length, 6); i++) {
+      if (recs[0].updatedAt - recs[i].updatedAt > 60000) break;
+      const tr = parseTranscriptState(recs[i].cid);
+      if (tr?.subagents?.some((s) => s.conversationId === topId)) {
+        return recs[i].cid;
+      }
+    }
+    return topId;
+  }
+
+  // Fallback: newest modified transcript.jsonl across Antigravity brain dirs
+  let bestId = recs[0]?.cid || '';
+  let bestMtime = recs[0]?.updatedAt || 0;
+  for (const appData of resolveAppDataDirs()) {
+    const brain = join(appData, 'brain');
+    let entries;
+    try {
+      entries = readdirSync(brain, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (!ent.isDirectory() || !ID_RE.test(ent.name)) continue;
+      const tp = join(brain, ent.name, '.system_generated', 'logs', 'transcript.jsonl');
+      try {
+        const st = statSync(tp);
+        if (st.mtimeMs > bestMtime) {
+          bestMtime = st.mtimeMs;
+          bestId = ent.name;
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return bestId;
+}
+
+// ---------------------------------------------------------------------------
+// Native macOS Frameless Transparent Floating Overlay Manager (zero host patch)
+// ---------------------------------------------------------------------------
+const OVERLAY_DIR = resolve(__dirname, '..', '..', 'native', 'macos');
+const OVERLAY_SWIFT = join(OVERLAY_DIR, 'PetOverlay.swift');
+const OVERLAY_BIN = join(OVERLAY_DIR, 'antigravity-pet-overlay');
+let overlayChild = null;
+
+function isOverlayRunning() {
+  return Boolean(overlayChild && overlayChild.exitCode === null && !overlayChild.killed);
+}
+
+function ensureOverlayBinary() {
+  if (process.platform !== 'darwin') return null;
+  if (existsSync(OVERLAY_BIN)) {
+    try {
+      const binStat = statSync(OVERLAY_BIN);
+      const srcStat = existsSync(OVERLAY_SWIFT) ? statSync(OVERLAY_SWIFT) : null;
+      if (!srcStat || binStat.mtimeMs >= srcStat.mtimeMs) return OVERLAY_BIN;
+    } catch {
+      return OVERLAY_BIN;
+    }
+  }
+  if (!existsSync(OVERLAY_SWIFT)) return null;
+  try {
+    execFileSync(
+      'swiftc',
+      ['-O', OVERLAY_SWIFT, '-o', OVERLAY_BIN, '-framework', 'AppKit', '-framework', 'WebKit', '-framework', 'CoreGraphics'],
+      { stdio: 'ignore', timeout: 45000 }
+    );
+    return existsSync(OVERLAY_BIN) ? OVERLAY_BIN : null;
+  } catch {
+    return null;
+  }
+}
+
+function getOverlayStatus() {
+  return {
+    supported: process.platform === 'darwin' && (existsSync(OVERLAY_BIN) || existsSync(OVERLAY_SWIFT)),
+    running: isOverlayRunning(),
+    pid: isOverlayRunning() ? overlayChild.pid : null,
+  };
+}
+
+function startOverlay(lang = 'zh') {
+  if (isOverlayRunning()) return getOverlayStatus();
+  const bin = ensureOverlayBinary();
+  if (!bin) return { ...getOverlayStatus(), error: 'Overlay binary unavailable' };
+
+  const safeLang = lang === 'en' ? 'en' : 'zh';
+  const qs = new URLSearchParams({ overlay: '1', lang: safeLang });
+  if (UI_TOKEN) qs.set('token', UI_TOKEN);
+  const overlayUrl = `http://${BIND_HOST}:${ACTIVE_PORT}/?${qs.toString()}`;
+
+  const child = spawn(
+    bin,
+    [
+      '--url', overlayUrl,
+      '--data-dir', getPersistentDataDir(),
+      '--parent-pid', String(process.pid),
+      '--lang', safeLang,
+    ],
+    { stdio: 'ignore' }
+  );
+  overlayChild = child;
+  child.on('exit', () => {
+    if (overlayChild === child) overlayChild = null;
+  });
+
+  const profile = readProfile();
+  profile.overlayAutoStart = true;
+  try { writeProfile(profile); } catch {}
+  return getOverlayStatus();
+}
+
+function stopOverlay(persistOff = true) {
+  if (overlayChild) {
+    try { overlayChild.kill('SIGTERM'); } catch {}
+    overlayChild = null;
+  }
+  if (persistOff) {
+    const profile = readProfile();
+    profile.overlayAutoStart = false;
+    try { writeProfile(profile); } catch {}
+  }
+  return getOverlayStatus();
+}
+
+process.on('exit', () => stopOverlay(false));
+process.on('SIGTERM', () => { stopOverlay(false); process.exit(0); });
+process.on('SIGINT', () => { stopOverlay(false); process.exit(0); });
+
+// ---------------------------------------------------------------------------
+// AgentAPI helper (for /_sidecar/* compatibility)
+// ---------------------------------------------------------------------------
+function execAgentApi(args, { projectId } = {}) {
+  const env = { ...process.env };
+  if (projectId) env.ANTIGRAVITY_PROJECT_ID = projectId;
+  const exe = process.env.ANTIGRAVITY_AGENTAPI_EXE;
+  const file = exe || 'agentapi';
+  const execArgs = exe ? ['agentapi', ...args] : args;
+  const out = execFileSync(file, execArgs, { encoding: 'utf8', env });
+  return out.trim() ? JSON.parse(out) : {};
+}
+
+// ---------------------------------------------------------------------------
+// HTTP Server
+// ---------------------------------------------------------------------------
+function validateToken(req, url) {
+  if (!UI_TOKEN) return true;
+  const provided = req.headers['x-sidecar-token'] || url.searchParams.get('token');
+  return provided === UI_TOKEN;
+}
+
+function readJsonBody(req) {
+  return new Promise((resolveBody, rejectBody) => {
+    let body = '';
+    req.on('data', (c) => {
+      body += c.toString('utf8');
+      if (body.length > 2 * 1024 * 1024) {
+        rejectBody(new Error('Body too large'));
+        req.destroy();
+      }
+    });
+    req.on('end', () => {
+      if (!body.trim()) return resolveBody({});
+      try {
+        resolveBody(JSON.parse(body));
+      } catch {
+        rejectBody(new Error('Invalid JSON'));
+      }
+    });
+    req.on('error', rejectBody);
+  });
+}
+
+function sendJson(res, status, obj) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(obj));
+}
+
+function servePublic(res, relPath) {
+  const safe = normalize(relPath).replace(/^(\.\.(\/|\\|$))+/, '');
+  const full = join(PUBLIC_DIR, safe);
+  if (!full.startsWith(PUBLIC_DIR) || !existsSync(full) || statSync(full).isDirectory()) {
+    res.writeHead(404);
+    res.end('Not found');
+    return;
+  }
+  const ext = extname(full).toLowerCase();
+  res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream', 'Cache-Control': 'no-store' });
+  res.end(readFileSync(full));
+}
+
+const server = createServer(async (req, res) => {
+  const url = new URL(req.url || '/', `http://${BIND_HOST}:${ACTIVE_PORT || 80}`);
+  const pathname = url.pathname;
+
+  try {
+    if (req.method === 'GET' && pathname === '/preload.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(PRELOAD_JS);
+      return;
+    }
+
+    if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
+      servePublic(res, 'index.html');
+      return;
+    }
+
+    if (
+      req.method === 'GET' &&
+      (pathname === '/styles.css' ||
+        pathname === '/i18n.js' ||
+        pathname === '/sprites.js' ||
+        pathname === '/engine.js' ||
+        pathname === '/app.js')
+    ) {
+      servePublic(res, pathname.slice(1));
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/healthz') {
+      sendJson(res, 200, { ok: true, port: ACTIVE_PORT, pets: discoverAllPets().length });
+      return;
+    }
+
+    if (!validateToken(req, url)) {
+      sendJson(res, 401, { error: 'unauthorized' });
+      return;
+    }
+
+    // Built-in /_sidecar/* routes
+    if (req.method === 'POST' && pathname === '/_sidecar/get-conversation-metadata') {
+      const data = await readJsonBody(req);
+      sendJson(res, 200, execAgentApi(['get-conversation-metadata', data.conversationId]));
+      return;
+    }
+    if (req.method === 'POST' && pathname === '/_sidecar/send-message') {
+      const data = await readJsonBody(req);
+      const args = ['send-message'];
+      if (data.title) args.push('--title', data.title);
+      args.push(data.conversationId, data.message);
+      sendJson(res, 200, execAgentApi(args, { projectId: data.projectId }));
+      return;
+    }
+    if (req.method === 'POST' && pathname === '/_sidecar/new-conversation') {
+      const data = await readJsonBody(req);
+      sendJson(res, 200, execAgentApi(['new-conversation', '--model', data.model || 'flash', data.message], { projectId: data.projectId }));
+      return;
+    }
+
+    // Serve discovered Codex / Hatched spritesheet image securely by ID
+    if (req.method === 'GET' && pathname === '/api/pets/sheet') {
+      const id = url.searchParams.get('id') || '';
+      if (!discoveredSpriteMap.has(id)) discoverAllPets();
+      const entry = discoveredSpriteMap.get(id);
+      if (!entry || !existsSync(entry.sheetPath)) {
+        res.writeHead(404);
+        res.end('Spritesheet not found');
+        return;
+      }
+      const ext = extname(entry.sheetPath).toLowerCase();
+      res.writeHead(200, {
+        'Content-Type': MIME_TYPES[ext] || 'image/webp',
+        'Cache-Control': 'private, max-age=300',
+      });
+      res.end(readFileSync(entry.sheetPath));
+      return;
+    }
+
+    // SSE stream for Sidecar host iframes to receive instant focus/jump commands (<5ms)
+    if (req.method === 'GET' && pathname === '/api/ui/events') {
+      const visible = url.searchParams.get('visible') === '1';
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-store',
+        Connection: 'keep-alive',
+      });
+      res.write(': connected\n\n');
+      const clientId = bridgeSeq++;
+      uiBridgeClients.set(res, { id: clientId, visible, ts: Date.now() });
+      const ka = setInterval(() => {
+        if (!res.writableEnded) res.write(': ping\n\n');
+      }, 20000);
+      req.on('close', () => {
+        clearInterval(ka);
+        uiBridgeClients.delete(res);
+      });
+      return;
+    }
+
+    // Trigger Antigravity to focus/jump to a specific session or subagent via Sidecar bridge
+    if (req.method === 'POST' && pathname === '/api/ui/focus') {
+      const data = await readJsonBody(req);
+      const targetId = String(data.conversationId || '');
+      const parentId = String(data.parentConversationId || '');
+      const bridged = broadcastFocusConversation(targetId, parentId);
+      sendJson(res, 200, { ok: true, bridged: bridged > 0, clients: uiBridgeClients.size });
+      return;
+    }
+
+    // Quick Reply directly to any Antigravity session (from floating overlay or sidecar!)
+    if (req.method === 'POST' && pathname === '/api/sessions/reply') {
+      const data = await readJsonBody(req);
+      const targetId = String(data.conversationId || '').trim();
+      const message = String(data.message || '').trim();
+      const projectId = String(data.projectId || '').trim();
+      if (!targetId || !message) {
+        sendJson(res, 400, { error: 'Missing conversationId or message' });
+        return;
+      }
+      const result = execAgentApi(['send-message', targetId, message], { projectId: projectId || undefined });
+      // Invalidate LS cache & optimistically mark running so UI updates immediately
+      lsConvCache.ts = 0;
+      const prev = prevSessionSnapshot.get(targetId);
+      prevSessionSnapshot.set(targetId, { running: true, waiting: false, subIds: prev?.subIds || new Set() });
+      sendJson(res, 200, { ok: true, result });
+      return;
+    }
+
+    // Live state snapshot
+    if (req.method === 'GET' && pathname === '/api/state') {
+      const convId = url.searchParams.get('conversationId') || process.env.ANTIGRAVITY_CONVERSATION_ID || resolveActiveConversationId();
+      sendJson(res, 200, await buildLiveSnapshot(convId));
+      return;
+    }
+
+    // Native transparent floating overlay controls
+    if (req.method === 'GET' && pathname === '/api/overlay/status') {
+      sendJson(res, 200, getOverlayStatus());
+      return;
+    }
+    if (req.method === 'POST' && pathname === '/api/overlay/toggle') {
+      const data = await readJsonBody(req);
+      sendJson(res, 200, isOverlayRunning() ? stopOverlay(true) : startOverlay(data.lang || 'zh'));
+      return;
+    }
+    if (req.method === 'POST' && pathname === '/api/overlay/start') {
+      const data = await readJsonBody(req);
+      sendJson(res, 200, startOverlay(data.lang || 'zh'));
+      return;
+    }
+    if (req.method === 'POST' && pathname === '/api/overlay/stop') {
+      sendJson(res, 200, stopOverlay(true));
+      return;
+    }
+
+    // Care interactions & preferences (pet, feed, select pet, change scene, toggle subagents, sound)
+    if (req.method === 'POST' && pathname === '/api/interact') {
+      const data = await readJsonBody(req);
+      const profile = readProfile();
+      const action = String(data.action || '');
+      if (action === 'pet') {
+        profile.petsGiven = (profile.petsGiven || 0) + 1;
+        profile.affinity = Math.min(100, (profile.affinity ?? 50) + 2);
+        profile.xp = (profile.xp || 0) + 3;
+      } else if (action === 'feed') {
+        profile.treatsFed = (profile.treatsFed || 0) + 1;
+        profile.affinity = Math.min(100, (profile.affinity ?? 50) + 5);
+        profile.xp = (profile.xp || 0) + 8;
+      } else if (action === 'select-pet' && typeof data.petId === 'string') {
+        profile.activePetId = data.petId;
+      } else if (action === 'set-scene' && ['desk', 'garden', 'night'].includes(data.scene)) {
+        profile.scene = data.scene;
+      } else if (action === 'toggle-subagents') {
+        profile.showSubagents = Boolean(data.enabled);
+      } else if (action === 'toggle-sound') {
+        profile.soundEnabled = Boolean(data.enabled);
+      }
+      writeProfile(profile);
+      const convId = data.conversationId || process.env.ANTIGRAVITY_CONVERSATION_ID || resolveActiveConversationId();
+      sendJson(res, 200, await buildLiveSnapshot(convId));
+      return;
+    }
+
+    sendJson(res, 404, { error: 'Not found' });
+  } catch (err) {
+    sendJson(res, 500, { error: err?.message || String(err) });
+  }
+});
+
+server.listen(PORT, BIND_HOST, () => {
+  ACTIVE_PORT = server.address().port;
+  console.log(`[antigravity-pet] listening on http://${BIND_HOST}:${ACTIVE_PORT}`);
+  if (
+    process.platform === 'darwin' &&
+    PORT !== 0 &&
+    process.env.ANTIGRAVITY_PET_NO_AUTO_OVERLAY !== '1' &&
+    readProfile().overlayAutoStart === true
+  ) {
+    startOverlay('zh');
+  }
+});

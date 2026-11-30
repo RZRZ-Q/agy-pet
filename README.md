@@ -1,0 +1,89 @@
+<div align="center">
+
+<img src="assets/logo.svg" width="84" height="84" alt="Antigravity Pet Logo" />
+
+# Antigravity Pet
+
+**Codex-style frameless floating companion, multi-session monitor & pixel Swarm terrarium for Google Antigravity App.**
+
+[![Version](https://img.shields.io/badge/version-0.3.4-3b82f6.svg)](plugin.json)
+[![Platform](https://img.shields.io/badge/Antigravity-Official%20Plugin-10b981.svg)](plugin.json)
+[![Zero Patch](https://img.shields.io/badge/Host%20Patching-Zero-8b5cf6.svg)](#architecture)
+[![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b.svg)](LICENSE)
+
+English | **[简体中文](./README.zh-CN.md)**
+
+</div>
+
+---
+
+## ✨ Features
+
+- **🪟 Codex-Style Frameless Transparent Floating Mode (macOS)**
+  - Pop out a native borderless, 100% transparent macOS overlay (`NSPanel` + `WKWebView`, ~150 KB zero-dependency Swift binary) that perches directly on Antigravity's window edge.
+  - **Transparent Click-Through**: Empty pixels around the character pass clicks straight through to Antigravity; drag the pet smoothly anywhere and auto-follow Antigravity across multiple monitors.
+  - **Global 16-Angle Gaze Tracking**: Follows your cursor across the screen in real time with zero Accessibility / Screen Recording permissions required.
+- **📊 Live Multi-Session Tracker, Proactive Alerts & Quick Reply**
+  - Connects to Antigravity's official `ConversationService` + real-time lifecycle hooks to display a frosted capsule right beneath your pet (`🟢 2 Running · 2 Sub ▾`).
+  - **Proactive Codex-Style Status Alerts**: Pops an instant clickable banner + celebration/wave animation (+ optional gentle chime) whenever any background session finishes, waits for confirmation, hits an error, or spawns a subagent.
+  - **Inline Quick Reply & `<5ms` One-Click Jump**: Expand the frosted session popover right above your pet to jump directly to any main session or subagent (`toggleConversation` via local SSE bridge) or send a quick reply (full Chinese/CJK IME support + 1-tap quick chips).
+- **🎨 Full Codex Pets Compatibility (v1 & v2)**
+  - Automatically discovers `~/.codex/pets/*/pet.json` + `spritesheet.webp`/`.png` (both `8×9` v1 and `8×11` v2 `192×208` cell layouts), with automatic alpha-channel frame counting and 16-direction gaze rows.
+- **🐾 4 Built-In Pixel Companions & Multi-Agent Swarm Office**
+  - Ships offline with **Mochi** (Calico Cat), **Bibo** (Astro-Bot), **Kuro** (Shiba Inu), and **Pip** (Penguin), 3 pixel scenes (`Cozy Desk` / `Sakura` / `Starry Night`), physics treats, XP/Level progression, and flanking mini-pets for active Subagents & `/swarm` workers.
+- **🥚 AI Pet Hatching (`/hatch-pet` Skill)**
+  - Describe any character in chat (or from the Wardrobe drawer) to generate and pack a transparent Codex-compatible spritesheet + `pet.json` automatically.
+- **🛡️ 100% Official Plugin Architecture (Zero Host Patching)**
+  - Uses only `plugin.json`, read-only `hooks.json` (`PreToolUse` intentionally omitted so tool approvals are never touched), `sidecars/pet`, and `skills/hatch-pet` — survives every Antigravity update cleanly.
+
+---
+
+## 🚀 Installation
+
+Clone the repository and symlink it into Antigravity's global plugins directory (hot-loaded live without restarting Antigravity):
+
+```bash
+git clone https://github.com/RZRZ-Q/antigravity-pet.git
+mkdir -p ~/.gemini/config/plugins
+ln -sfn "$(pwd)/antigravity-pet" ~/.gemini/config/plugins/antigravity-pet
+```
+
+### Quick Start
+1. Click **`+`** in Antigravity's right-hand auxiliary pane and select **Pet**.
+2. Click **Float (`悬浮`)** in the Pet topbar to pop out the transparent floating companion onto your Antigravity window corner (you can close the auxiliary pane afterward — Antigravity keeps the background jump bridge alive automatically).
+3. Click the **frosted session pill** under your pet's feet to view active sessions, jump to any session/subagent, or send a quick reply; **right-click** the pet for the native macOS menu (switch pets, resize Small/Medium/Large, toggle attach mode, drop treats).
+
+> **Requirements**: Node.js 20+. On macOS, Xcode Command Line Tools (`swiftc`) auto-compiles the native ~150 KB transparent overlay on first launch. Optional `/hatch-pet` spritesheet packing uses Python 3 + `Pillow` (`pip install pillow`).
+
+---
+
+## 🏗️ Architecture
+
+```text
+antigravity-pet/
+├── plugin.json                     # Official Antigravity plugin manifest
+├── hooks.json                      # Read-only lifecycle hooks (SessionStart, PreInvocation, PostToolUse, Stop)
+├── hooks/record-event.mjs          # <15ms zero-dep hook state recorder -> PLUGIN_DATA/hook_state.json
+├── sidecars/pet/
+│   ├── sidecar.json                # Official Aux Pane Web UI sidecar config
+│   ├── main.mjs                    # Loopback server: Codex discovery, ConversationService, alerts, SSE bridge
+│   └── public/                     # Zero-dep HiDPI Canvas terrarium, Codex v1/v2 renderer, session popover
+├── native/macos/PetOverlay.swift   # Native macOS frameless transparent NSPanel + WKWebView + IME focus bridge
+├── skills/hatch-pet/               # /hatch-pet AI pet generator skill + Pillow spritesheet packer
+├── scripts/floating-pet.mjs        # Standalone CLI launcher for floating overlay mode
+└── test/smoke.mjs                  # Automated hook + HTTP/Auth + Codex pet + persistence smoke tests
+```
+
+---
+
+## 🧪 Development & Testing
+
+```bash
+node test/smoke.mjs
+```
+
+---
+
+## 📄 License
+
+[MIT](./LICENSE) © RZRZ-Q

@@ -1,0 +1,8 @@
+.DS_Store
+node_modules/
+*.log
+.env
+tmp/
+__pycache__/
+*.py[cod]
+native/macos/antigravity-pet-overlay

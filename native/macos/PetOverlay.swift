@@ -1,0 +1,714 @@
+import AppKit
+import CoreGraphics
+import Foundation
+import WebKit
+
+// ---------------------------------------------------------------------------
+// Persisted Overlay Preferences
+// ---------------------------------------------------------------------------
+struct OverlayPrefs: Codable {
+    var attachMode: String = "antigravity" // "antigravity" | "desktop"
+    var size: String = "medium"            // "small" | "medium" | "large"
+    var offsetFromRight: Double = 36
+    var offsetFromBottom: Double = 14
+    var desktopX: Double? = nil
+    var desktopY: Double? = nil
+}
+
+struct PetMenuItemInfo {
+    let id: String
+    let name: String
+    let source: String
+}
+
+// ---------------------------------------------------------------------------
+// Frameless Transparent Floating Panel (supports key focus for Chinese IME!)
+// ---------------------------------------------------------------------------
+final class FloatingPetPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+// ---------------------------------------------------------------------------
+// Transparent WKWebView (passes all DOM clicks/inputs natively; right-click menu)
+// ---------------------------------------------------------------------------
+protocol PetWebViewMenuDelegate: AnyObject {
+    func petWebViewRequestContextMenu(with event: NSEvent)
+}
+
+final class TransparentPetWebView: WKWebView {
+    weak var menuDelegate: PetWebViewMenuDelegate?
+
+    override var isOpaque: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func rightMouseDown(with event: NSEvent) {
+        menuDelegate?.petWebViewRequestContextMenu(with: event)
+    }
+
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        menu.removeAllItems()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Main Overlay Application Delegate
+// ---------------------------------------------------------------------------
+final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandler, PetWebViewMenuDelegate {
+    private let baseUrl: String
+    private let dataDir: String
+    private let parentPid: Int32
+    private let isChinese: Bool
+
+    private var prefs = OverlayPrefs()
+    private var panel: FloatingPetPanel!
+    private var webView: TransparentPetWebView!
+
+    private var pets: [PetMenuItemInfo] = []
+    private var activePetId: String = ""
+    private var showSubagents: Bool = true
+    private var hasCompanions: Bool = false
+    private var expanded: Bool = false
+    private var inputFocused: Bool = false
+    private var interactiveRects: [CGRect] = [CGRect(x: 35, y: 30, width: 165, height: 220)]
+
+    // Canvas drag tracking via local event monitor (never blocks DOM buttons/inputs!)
+    private var possibleDrag = false
+    private var isDragging = false
+    private var dragNotifiedJs = false
+    private var dragStartMouse: NSPoint = .zero
+    private var dragStartOrigin: NSPoint = .zero
+
+    private var menuOpen = false
+    private var lastGazeX: Int = -99999
+    private var lastGazeY: Int = -99999
+    private var lastAgyFrame: NSRect? = nil
+
+    private var gazeTimer: Timer?
+    private var windowTimer: Timer?
+    private var watchdogTimer: Timer?
+    private var eventMonitor: Any?
+
+    init(baseUrl: String, dataDir: String, parentPid: Int32, isChinese: Bool) {
+        self.baseUrl = baseUrl
+        self.dataDir = dataDir
+        self.parentPid = parentPid
+        self.isChinese = isChinese
+        super.init()
+        loadPrefs()
+    }
+
+    private func t(_ zh: String, _ en: String) -> String {
+        isChinese ? zh : en
+    }
+
+    private var prefsFileUrl: URL {
+        URL(fileURLWithPath: dataDir).appendingPathComponent("overlay_prefs.json")
+    }
+
+    private func loadPrefs() {
+        guard let data = try? Data(contentsOf: prefsFileUrl),
+              let decoded = try? JSONDecoder().decode(OverlayPrefs.self, from: data) else {
+            return
+        }
+        prefs = decoded
+    }
+
+    private func savePrefs() {
+        try? FileManager.default.createDirectory(atPath: dataDir, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(prefs) {
+            try? data.write(to: prefsFileUrl, options: .atomic)
+        }
+    }
+
+    private func targetPanelSize() -> NSSize {
+        if expanded {
+            let h: CGFloat = prefs.size == "large" ? 595 : 565
+            return NSSize(width: 348, height: h)
+        }
+        let baseW: CGFloat
+        let baseH: CGFloat
+        switch prefs.size {
+        case "small":
+            baseW = 210; baseH = 252
+        case "large":
+            baseW = 280; baseH = 318
+        default:
+            baseW = 240; baseH = 284
+        }
+        let extraW: CGFloat = (showSubagents && hasCompanions) ? 108 : 0
+        return NSSize(width: baseW + extraW, height: baseH)
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+
+        let initSize = targetPanelSize()
+        let startOrigin = computeInitialOrigin(size: initSize)
+
+        panel = FloatingPetPanel(
+            contentRect: NSRect(origin: startOrigin, size: initSize),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.level = .floating
+        panel.hidesOnDeactivate = false
+        panel.isMovable = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.ignoresMouseEvents = false
+
+        let config = WKWebViewConfiguration()
+        config.userContentController.add(self, name: "petOverlay")
+        config.preferences.setValue(false, forKey: "developerExtrasEnabled")
+
+        webView = TransparentPetWebView(frame: NSRect(origin: .zero, size: initSize), configuration: config)
+        webView.autoresizingMask = [.width, .height]
+        webView.setValue(false, forKey: "drawsBackground")
+        if #available(macOS 12.0, *) {
+            webView.underPageBackgroundColor = .clear
+        }
+        webView.menuDelegate = self
+        panel.contentView = webView
+
+        var urlStr = baseUrl
+        let sep = urlStr.contains("?") ? "&" : "?"
+        urlStr += "\(sep)size=\(prefs.size)"
+        if let url = URL(string: urlStr) {
+            webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10))
+        }
+
+        panel.orderFrontRegardless()
+
+        // Local monitor for smooth window drag initiated only from pet canvas
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self] event in
+            self?.handleMonitoredMouse(event)
+            return event
+        }
+
+        // 25Hz global mouse gaze tracking + smart multi-rect click-through
+        gazeTimer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { [weak self] _ in
+            self?.tickPointerAndHitTest()
+        }
+        if let t = gazeTimer { RunLoop.main.add(t, forMode: .common) }
+
+        // 5Hz Antigravity window anchor & occlusion-aware visibility sync
+        windowTimer = Timer.scheduledTimer(withTimeInterval: 0.20, repeats: true) { [weak self] _ in
+            self?.tickWindowAnchor()
+        }
+        if let t = windowTimer { RunLoop.main.add(t, forMode: .common) }
+
+        // Parent sidecar watchdog
+        if parentPid > 1 {
+            watchdogTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+                guard let self = self else { return }
+                let alive = (kill(self.parentPid, 0) == 0) || (errno == EPERM)
+                if !alive {
+                    NSApp.terminate(nil)
+                }
+            }
+            if let t = watchdogTimer { RunLoop.main.add(t, forMode: .common) }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Activate Antigravity Window & Focus Management for Chinese Pinyin IME
+    // -----------------------------------------------------------------------
+    private func activateAntigravity() {
+        for app in NSWorkspace.shared.runningApplications {
+            if app.bundleIdentifier == "com.google.antigravity" ||
+               (app.localizedName == "Antigravity" && app.bundleIdentifier?.contains("helper") != true) {
+                if #available(macOS 14.0, *) {
+                    NSApp.yieldActivation(to: app)
+                    app.activate()
+                } else {
+                    app.activate(options: [.activateIgnoringOtherApps])
+                }
+                return
+            }
+        }
+    }
+
+    private func setInputFocusMode(_ active: Bool) {
+        inputFocused = active
+        if active {
+            panel.ignoresMouseEvents = false
+            if #available(macOS 14.0, *) {
+                NSApp.activate()
+            } else {
+                NSApp.activate(ignoringOtherApps: true)
+            }
+            panel.makeKeyAndOrderFront(nil)
+        } else {
+            activateAntigravity()
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Canvas-Only Smooth Window Dragging
+    // -----------------------------------------------------------------------
+    private func handleMonitoredMouse(_ event: NSEvent) {
+        guard possibleDrag else { return }
+        if event.type == .leftMouseDragged {
+            let cur = NSEvent.mouseLocation
+            let dx = cur.x - dragStartMouse.x
+            let dy = cur.y - dragStartMouse.y
+            if !isDragging && hypot(dx, dy) > 5.0 {
+                isDragging = true
+                if !dragNotifiedJs {
+                    dragNotifiedJs = true
+                    webView.evaluateJavaScript("window.__petOverlay && window.__petOverlay.markDragged()", completionHandler: nil)
+                }
+            }
+            if isDragging {
+                panel.setFrameOrigin(NSPoint(x: dragStartOrigin.x + dx, y: dragStartOrigin.y + dy))
+            }
+        } else if event.type == .leftMouseUp {
+            let wasDragging = isDragging
+            possibleDrag = false
+            isDragging = false
+            dragNotifiedJs = false
+            if wasDragging {
+                persistDraggedPosition()
+            }
+        }
+    }
+
+    private func persistDraggedPosition() {
+        let frame = panel.frame
+        if prefs.attachMode == "antigravity", let agy = lastAgyFrame ?? findAntigravityWindowState()?.frame {
+            prefs.offsetFromRight = Double(agy.maxX - frame.maxX)
+            prefs.offsetFromBottom = Double(frame.minY - agy.minY)
+        } else {
+            prefs.desktopX = Double(frame.origin.x)
+            prefs.desktopY = Double(frame.origin.y)
+        }
+        savePrefs()
+    }
+
+    // -----------------------------------------------------------------------
+    // Multi-Monitor Safe CoreGraphics -> AppKit Antigravity Window Detection
+    // -----------------------------------------------------------------------
+    private func findAntigravityWindowState() -> (frame: NSRect, occluded: Bool)? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return nil
+        }
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? 1080
+        let selfPid = ProcessInfo.processInfo.processIdentifier
+
+        var agyFrame: NSRect? = nil
+        var windowsAbove: [NSRect] = []
+
+        for info in list {
+            let layer = (info[kCGWindowLayer as String] as? Int) ?? 0
+            if layer != 0 { continue }
+            let ownerPid = (info[kCGWindowOwnerPID as String] as? Int32) ?? 0
+            if ownerPid == selfPid { continue }
+
+            guard let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
+                  let cgRect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) else {
+                continue
+            }
+            if cgRect.width < 120 || cgRect.height < 120 { continue }
+
+            let appKitRect = NSRect(
+                x: cgRect.origin.x,
+                y: primaryHeight - cgRect.origin.y - cgRect.height,
+                width: cgRect.width,
+                height: cgRect.height
+            )
+
+            let owner = (info[kCGWindowOwnerName as String] as? String) ?? ""
+            if owner == "Antigravity" && cgRect.width >= 320 && cgRect.height >= 220 {
+                agyFrame = appKitRect
+                break
+            } else {
+                windowsAbove.append(appKitRect)
+            }
+        }
+
+        guard let frame = agyFrame else { return nil }
+
+        let petRect = panel?.frame ?? NSRect(
+            x: frame.maxX - 250,
+            y: frame.minY + 14,
+            width: 236,
+            height: 258
+        )
+        // Check occlusion at bottom-center (where the pet stands)
+        let anchorPt = NSPoint(x: petRect.midX, y: petRect.minY + 90)
+        let occluded = windowsAbove.contains { $0.contains(anchorPt) }
+        return (frame, occluded)
+    }
+
+    private func computeInitialOrigin(size: NSSize) -> NSPoint {
+        if prefs.attachMode == "desktop", let dx = prefs.desktopX, let dy = prefs.desktopY {
+            return NSPoint(x: dx, y: dy)
+        }
+        if let st = findAntigravityWindowState() {
+            lastAgyFrame = st.frame
+            return NSPoint(
+                x: st.frame.maxX - size.width - CGFloat(prefs.offsetFromRight),
+                y: st.frame.minY + CGFloat(prefs.offsetFromBottom)
+            )
+        }
+        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        return NSPoint(x: screen.maxX - size.width - 36, y: screen.minY + 24)
+    }
+
+    private func clampHorizontallyToScreen(_ rect: NSRect) -> NSRect {
+        let mid = NSPoint(x: rect.midX, y: rect.minY + 40)
+        guard let scr = NSScreen.screens.first(where: { $0.frame.contains(mid) }) ?? NSScreen.main else {
+            return rect
+        }
+        let vf = scr.visibleFrame
+        var nx = rect.origin.x
+        if nx < vf.minX + 6 { nx = vf.minX + 6 }
+        if nx + rect.width > vf.maxX - 6 { nx = vf.maxX - rect.width - 6 }
+        return NSRect(x: nx, y: rect.origin.y, width: rect.width, height: rect.height)
+    }
+
+    private func applyDesiredSizeIfNeeded() {
+        let desired = targetPanelSize()
+        let old = panel.frame
+        if abs(old.width - desired.width) > 1 || abs(old.height - desired.height) > 1 {
+            // Keep bottom-center (pet feet!) locked at the exact same pixel when expanding upward!
+            let nextRect = clampHorizontallyToScreen(NSRect(
+                x: old.midX - desired.width / 2,
+                y: old.minY,
+                width: desired.width,
+                height: desired.height
+            ))
+            panel.setFrame(nextRect, display: true)
+        }
+    }
+
+    private func tickWindowAnchor() {
+        guard !isDragging && !possibleDrag else { return }
+
+        applyDesiredSizeIfNeeded()
+
+        if prefs.attachMode == "desktop" {
+            if !panel.isVisible { panel.orderFrontRegardless() }
+            return
+        }
+
+        if let st = findAntigravityWindowState() {
+            lastAgyFrame = st.frame
+            if !expanded {
+                let rawOrigin = NSPoint(
+                    x: st.frame.maxX - panel.frame.width - CGFloat(prefs.offsetFromRight),
+                    y: st.frame.minY + CGFloat(prefs.offsetFromBottom)
+                )
+                let clamped = clampHorizontallyToScreen(NSRect(origin: rawOrigin, size: panel.frame.size))
+                if abs(panel.frame.origin.x - clamped.origin.x) > 1.5 || abs(panel.frame.origin.y - clamped.origin.y) > 1.5 {
+                    panel.setFrameOrigin(clamped.origin)
+                }
+            }
+            let shouldShow = !st.occluded || menuOpen || expanded || inputFocused
+            if shouldShow && !panel.isVisible {
+                panel.orderFrontRegardless()
+            } else if !shouldShow && panel.isVisible {
+                panel.orderOut(nil)
+            }
+        } else {
+            if panel.isVisible && !menuOpen && !inputFocused {
+                panel.orderOut(nil)
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Global Mouse Gaze + Multi-Rect Click-Through
+    // -----------------------------------------------------------------------
+    private func tickPointerAndHitTest() {
+        guard panel.isVisible else { return }
+
+        let mouse = NSEvent.mouseLocation
+        let frame = panel.frame
+        let localX = mouse.x - frame.minX
+        let localY = frame.maxY - mouse.y // CSS top-left coordinates
+
+        if isDragging || possibleDrag || menuOpen || inputFocused {
+            if panel.ignoresMouseEvents { panel.ignoresMouseEvents = false }
+        } else {
+            let pt = CGPoint(x: localX, y: localY)
+            let inside = interactiveRects.contains { $0.contains(pt) }
+            let shouldIgnore = !inside
+            if panel.ignoresMouseEvents != shouldIgnore {
+                panel.ignoresMouseEvents = shouldIgnore
+            }
+        }
+
+        let ix = Int(localX.rounded())
+        let iy = Int(localY.rounded())
+        if abs(ix - lastGazeX) >= 2 || abs(iy - lastGazeY) >= 2 {
+            lastGazeX = ix
+            lastGazeY = iy
+            webView.evaluateJavaScript("window.__petOverlay && window.__petOverlay.setGlobalPointer(\(ix),\(iy))", completionHandler: nil)
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // JS -> Swift Bridge Messages
+    // -----------------------------------------------------------------------
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "petOverlay",
+              let body = message.body as? [String: Any],
+              let msgType = body["type"] as? String else {
+            return
+        }
+
+        switch msgType {
+        case "beginPossibleDrag":
+            possibleDrag = true
+            isDragging = false
+            dragNotifiedJs = false
+            dragStartMouse = NSEvent.mouseLocation
+            dragStartOrigin = panel.frame.origin
+            panel.ignoresMouseEvents = false
+
+        case "setExpanded":
+            if let exp = body["expanded"] as? Bool {
+                expanded = exp
+                applyDesiredSizeIfNeeded()
+            }
+
+        case "focusInput":
+            let active = (body["active"] as? Bool) ?? false
+            setInputFocusMode(active)
+
+        case "activateAntigravity":
+            activateAntigravity()
+
+        case "state":
+            if let exp = body["expanded"] as? Bool {
+                if expanded != exp {
+                    expanded = exp
+                    applyDesiredSizeIfNeeded()
+                }
+            }
+            if let id = body["activePetId"] as? String { activePetId = id }
+            if let sub = body["showSubagents"] as? Bool { showSubagents = sub }
+            if let hc = body["hasCompanions"] as? Bool {
+                if hasCompanions != hc {
+                    hasCompanions = hc
+                    applyDesiredSizeIfNeeded()
+                }
+            }
+            if let rawRects = body["rects"] as? [[String: Any]] {
+                let parsed: [CGRect] = rawRects.compactMap { r in
+                    guard let x = r["x"] as? Double,
+                          let y = r["y"] as? Double,
+                          let w = r["w"] as? Double,
+                          let h = r["h"] as? Double,
+                          w > 4, h > 4 else { return nil }
+                    return CGRect(x: x, y: y, width: w, height: h)
+                }
+                if !parsed.isEmpty {
+                    interactiveRects = parsed
+                }
+            }
+            if let rawPets = body["pets"] as? [[String: Any]] {
+                pets = rawPets.compactMap { item in
+                    guard let id = item["id"] as? String, let name = item["name"] as? String else { return nil }
+                    return PetMenuItemInfo(id: id, name: name, source: (item["source"] as? String) ?? "builtin")
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Native Right-Click Context Menu
+    // -----------------------------------------------------------------------
+    func petWebViewRequestContextMenu(with event: NSEvent) {
+        menuOpen = true
+        panel.ignoresMouseEvents = false
+
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        let popItem = NSMenuItem(
+            title: expanded ? t("📋 收起会话列表", "📋 Hide Sessions") : t("📋 展开会话与快速回复", "📋 Active Sessions & Reply"),
+            action: #selector(menuTogglePopover),
+            keyEquivalent: ""
+        )
+        popItem.target = self
+        menu.addItem(popItem)
+
+        menu.addItem(.separator())
+
+        let patItem = NSMenuItem(title: t("✨ 摸摸", "✨ Pat"), action: #selector(menuPat), keyEquivalent: "")
+        patItem.target = self
+        menu.addItem(patItem)
+
+        let feedItem = NSMenuItem(title: t("🍙 投喂零食", "🍙 Drop Treat"), action: #selector(menuFeed), keyEquivalent: "")
+        feedItem.target = self
+        menu.addItem(feedItem)
+
+        menu.addItem(.separator())
+
+        let petMenuItem = NSMenuItem(title: t("🐾 切换宠物", "🐾 Switch Pet"), action: nil, keyEquivalent: "")
+        let petSub = NSMenu()
+        for p in pets {
+            let tag = p.source == "codex" ? " [Codex]" : (p.source == "hatched" ? t(" [已孵化]", " [Hatched]") : "")
+            let mi = NSMenuItem(title: "\(p.name)\(tag)", action: #selector(menuSelectPet(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = p.id
+            mi.state = (p.id == activePetId) ? .on : .off
+            petSub.addItem(mi)
+        }
+        petMenuItem.submenu = petSub
+        menu.addItem(petMenuItem)
+
+        let sizeMenuItem = NSMenuItem(title: t("📏 宠物大小", "📏 Pet Size"), action: nil, keyEquivalent: "")
+        let sizeSub = NSMenu()
+        for (key, zhLbl, enLbl) in [
+            ("small", "小巧 (112px)", "Small"),
+            ("medium", "标准 (146px)", "Medium"),
+            ("large", "大号 (186px)", "Large"),
+        ] {
+            let mi = NSMenuItem(title: t(zhLbl, enLbl), action: #selector(menuSetSize(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = key
+            mi.state = (prefs.size == key) ? .on : .off
+            sizeSub.addItem(mi)
+        }
+        sizeMenuItem.submenu = sizeSub
+        menu.addItem(sizeMenuItem)
+
+        let modeMenuItem = NSMenuItem(title: t("🧲 贴窗模式", "🧲 Window Mode"), action: nil, keyEquivalent: "")
+        let modeSub = NSMenu()
+
+        let attachItem = NSMenuItem(title: t("贴附 Antigravity 窗口（推荐）", "Attach to Antigravity Window"), action: #selector(menuSetAttach(_:)), keyEquivalent: "")
+        attachItem.target = self
+        attachItem.representedObject = "antigravity"
+        attachItem.state = (prefs.attachMode == "antigravity") ? .on : .off
+        modeSub.addItem(attachItem)
+
+        let deskItem = NSMenuItem(title: t("全桌面常驻（始终置顶）", "Always On Top (Desktop)"), action: #selector(menuSetAttach(_:)), keyEquivalent: "")
+        deskItem.target = self
+        deskItem.representedObject = "desktop"
+        deskItem.state = (prefs.attachMode == "desktop") ? .on : .off
+        modeSub.addItem(deskItem)
+
+        modeSub.addItem(.separator())
+        let resetItem = NSMenuItem(title: t("回到 Antigravity 右下角", "Snap to Antigravity Bottom-Right"), action: #selector(menuResetPosition), keyEquivalent: "")
+        resetItem.target = self
+        modeSub.addItem(resetItem)
+
+        modeMenuItem.submenu = modeSub
+        menu.addItem(modeMenuItem)
+
+        let subItem = NSMenuItem(title: t("👥 显示子 Agent / Swarm 伴宠", "👥 Show Subagent / Swarm Pets"), action: #selector(menuToggleSubagents), keyEquivalent: "")
+        subItem.target = self
+        subItem.state = showSubagents ? .on : .off
+        menu.addItem(subItem)
+
+        menu.addItem(.separator())
+
+        let closeItem = NSMenuItem(title: t("✕ 关闭悬浮宠", "✕ Close Floating Pet"), action: #selector(menuQuit), keyEquivalent: "")
+        closeItem.target = self
+        menu.addItem(closeItem)
+
+        NSMenu.popUpContextMenu(menu, with: event, for: webView)
+        menuOpen = false
+    }
+
+    @objc private func menuTogglePopover() {
+        webView.evaluateJavaScript("window.__petOverlay && window.__petOverlay.togglePopover()", completionHandler: nil)
+    }
+
+    @objc private func menuPat() {
+        webView.evaluateJavaScript("window.__petOverlay && window.__petOverlay.pat()", completionHandler: nil)
+    }
+
+    @objc private func menuFeed() {
+        webView.evaluateJavaScript("window.__petOverlay && window.__petOverlay.feed()", completionHandler: nil)
+    }
+
+    @objc private func menuSelectPet(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        if let json = try? JSONSerialization.data(withJSONObject: [id]),
+           let arr = String(data: json, encoding: .utf8) {
+            webView.evaluateJavaScript("window.__petOverlay && window.__petOverlay.selectPet((\(arr))[0])", completionHandler: nil)
+        }
+    }
+
+    @objc private func menuSetSize(_ sender: NSMenuItem) {
+        guard let sz = sender.representedObject as? String else { return }
+        prefs.size = sz
+        savePrefs()
+        webView.evaluateJavaScript("window.__petOverlay && window.__petOverlay.setSize('\(sz)')", completionHandler: nil)
+        applyDesiredSizeIfNeeded()
+    }
+
+    @objc private func menuSetAttach(_ sender: NSMenuItem) {
+        guard let mode = sender.representedObject as? String else { return }
+        prefs.attachMode = mode
+        if mode == "desktop" {
+            prefs.desktopX = Double(panel.frame.origin.x)
+            prefs.desktopY = Double(panel.frame.origin.y)
+        }
+        savePrefs()
+        tickWindowAnchor()
+    }
+
+    @objc private func menuResetPosition() {
+        prefs.attachMode = "antigravity"
+        prefs.offsetFromRight = 36
+        prefs.offsetFromBottom = 14
+        savePrefs()
+        tickWindowAnchor()
+    }
+
+    @objc private func menuToggleSubagents() {
+        let next = !showSubagents
+        showSubagents = next
+        webView.evaluateJavaScript("window.__petOverlay && window.__petOverlay.toggleSubagents(\(next ? "true" : "false"))", completionHandler: nil)
+        applyDesiredSizeIfNeeded()
+    }
+
+    @objc private func menuQuit() {
+        NSApp.terminate(nil)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CLI Entrypoint
+// ---------------------------------------------------------------------------
+var argUrl = ""
+var argDataDir = NSHomeDirectory() + "/.gemini/antigravity/sidecar_data/antigravity-pet/pet/data"
+var argParentPid: Int32 = 0
+var argLang = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true ? "zh" : "en"
+
+let args = CommandLine.arguments
+var idx = 1
+while idx < args.count {
+    let a = args[idx]
+    if a == "--url", idx + 1 < args.count { argUrl = args[idx + 1]; idx += 2; continue }
+    if a == "--data-dir", idx + 1 < args.count { argDataDir = args[idx + 1]; idx += 2; continue }
+    if a == "--parent-pid", idx + 1 < args.count { argParentPid = Int32(args[idx + 1]) ?? 0; idx += 2; continue }
+    if a == "--lang", idx + 1 < args.count { argLang = args[idx + 1]; idx += 2; continue }
+    idx += 1
+}
+
+if argUrl.isEmpty {
+    fputs("Usage: antigravity-pet-overlay --url <http://127.0.0.1:PORT/?token=...&overlay=1>\n", stderr)
+    exit(2)
+}
+
+let app = NSApplication.shared
+let delegate = PetOverlayApp(
+    baseUrl: argUrl,
+    dataDir: argDataDir,
+    parentPid: argParentPid,
+    isChinese: argLang.lowercased().hasPrefix("zh")
+)
+app.delegate = delegate
+app.run()
