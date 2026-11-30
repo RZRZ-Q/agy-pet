@@ -85,6 +85,7 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var lastGazeY: Int = -99999
     private var lastAgyFrame: NSRect? = nil
     private var previousFrontApp: NSRunningApplication? = nil
+    private var resizeGraceUntil: Date = .distantPast
 
     private var gazeTimer: Timer?
     private var windowTimer: Timer?
@@ -287,8 +288,15 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         for app in NSWorkspace.shared.runningApplications {
             if app.bundleIdentifier == "com.google.antigravity" ||
                (app.localizedName == "Antigravity" && app.bundleIdentifier?.contains("helper") != true) {
+                if let url = app.bundleURL {
+                    let cfg = NSWorkspace.OpenConfiguration()
+                    cfg.activates = true
+                    NSWorkspace.shared.openApplication(at: url, configuration: cfg, completionHandler: nil)
+                }
                 if #available(macOS 14.0, *) {
-                    NSApp.yieldActivation(to: app)
+                    if NSApp.isActive {
+                        NSApp.yieldActivation(to: app)
+                    }
                     app.activate()
                 } else {
                     app.activate(options: [.activateIgnoringOtherApps])
@@ -506,7 +514,15 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 width: desired.width,
                 height: desired.height
             ))
+            resizeGraceUntil = Date().addingTimeInterval(0.32)
             panel.setFrame(nextRect, display: true)
+            let syncJs = "window.__petOverlay && window.__petOverlay.syncBounds && window.__petOverlay.syncBounds()"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+                self?.webView.evaluateJavaScript(syncJs, completionHandler: nil)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+                self?.webView.evaluateJavaScript(syncJs, completionHandler: nil)
+            }
         }
     }
 
@@ -559,7 +575,7 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         let localX = mouse.x - frame.minX
         let localY = frame.maxY - mouse.y // CSS top-left coordinates
 
-        if isDragging || possibleDrag || menuOpen || inputFocused {
+        if isDragging || possibleDrag || menuOpen || inputFocused || (expanded && Date() < resizeGraceUntil && frame.contains(mouse)) {
             if panel.ignoresMouseEvents { panel.ignoresMouseEvents = false }
         } else {
             let pt = CGPoint(x: localX, y: localY)

@@ -129,7 +129,81 @@ try {
     });
     assert.equal(badNew.status, 400);
 
-    console.log('[PASS] Live sidecar HTTP + Auth + Care + Persistence tests');
+    // Verify SSE bridge client ranking: visible pane strictly beats newer hidden 0x0 pane
+    const ac1 = new AbortController();
+    const ac2 = new AbortController();
+    const sseVisible = await fetch(
+      `${baseUrl}/api/ui/events?bridgeId=vis1&visible=1&pageVisible=1&conversationId=${testConvId}&token=${encodeURIComponent(token)}`,
+      { signal: ac1.signal }
+    );
+    assert.equal(sseVisible.status, 200);
+    // Connect hidden client AFTER visible client so its timestamp is newer
+    await new Promise((r) => setTimeout(r, 25));
+    const sseHidden = await fetch(
+      `${baseUrl}/api/ui/events?bridgeId=hid2&visible=0&pageVisible=1&conversationId=other&token=${encodeURIComponent(token)}`,
+      { signal: ac2.signal }
+    );
+    assert.equal(sseHidden.status, 200);
+
+    const readNextData = async (streamReader, timeoutMs = 1500) => {
+      const dec = new TextDecoder();
+      let buf = '';
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        const res = await Promise.race([
+          streamReader.read(),
+          new Promise((r) => setTimeout(() => r({ timeout: true }), Math.max(20, deadline - Date.now()))),
+        ]);
+        if (res.timeout || res.done) return null;
+        buf += dec.decode(res.value, { stream: true });
+        for (const line of buf.split('\n')) {
+          if (line.startsWith('data: ')) return JSON.parse(line.slice(6));
+        }
+      }
+      return null;
+    };
+
+    const rVis = sseVisible.body.getReader();
+    const rHid = sseHidden.body.getReader();
+    const focusRes = await fetch(`${baseUrl}/api/ui/focus`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ conversationId: 'target-conv-999' }),
+    }).then((r) => r.json());
+    assert.equal(focusRes.ok, true);
+    assert.equal(focusRes.bridged, true);
+
+    const msgVis = await readNextData(rVis, 1000);
+    assert.equal(msgVis?.type, 'focus-conversation');
+    assert.equal(msgVis?.conversationId, 'target-conv-999');
+
+    // ACK delivery so hidden client failover and poll fallback do NOT double-toggle
+    await fetch(`${baseUrl}/api/ui/ack`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ reqId: msgVis.reqId, bridgeId: 'vis1' }),
+    });
+    const msgHid = await readNextData(rHid, 320);
+    assert.equal(msgHid, null, 'Hidden client must not receive focus after visible client ACKed');
+    ac1.abort();
+    ac2.abort();
+
+    // Verify poll-fallback delivers pendingFocus when no SSE client is connected
+    await new Promise((r) => setTimeout(r, 40));
+    await fetch(`${baseUrl}/api/state?conversationId=${testConvId}&bridgeId=poll1&visible=1&pageVisible=1`, { headers });
+    const focusRes2 = await fetch(`${baseUrl}/api/ui/focus`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ conversationId: 'target-poll-888' }),
+    }).then((r) => r.json());
+    assert.equal(focusRes2.bridged, true);
+    const polledSnap = await fetch(`${baseUrl}/api/state?conversationId=${testConvId}&bridgeId=poll1&visible=1&pageVisible=1`, { headers }).then((r) => r.json());
+    assert.equal(polledSnap.pendingFocus?.conversationId, 'target-poll-888');
+    // Second poll must not re-deliver the same focus request
+    const polledSnap2 = await fetch(`${baseUrl}/api/state?conversationId=${testConvId}&bridgeId=poll1&visible=1&pageVisible=1`, { headers }).then((r) => r.json());
+    assert.equal(polledSnap2.pendingFocus, undefined);
+
+    console.log('[PASS] Live sidecar HTTP + Auth + Care + Focus Bridge + Persistence tests');
   } finally {
     child.kill('SIGTERM');
   }

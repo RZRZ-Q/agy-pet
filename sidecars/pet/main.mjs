@@ -783,38 +783,131 @@ async function buildMultiSessionsState(focusConvId, showSubagents = true) {
 }
 
 // ---------------------------------------------------------------------------
-// Sidecar <-> Overlay Instant UI Bridge (SSE for <5ms toggleConversation!)
+// Sidecar <-> Overlay Instant UI Bridge (SSE + ACK Failover + Poll Fallback)
 // ---------------------------------------------------------------------------
-const uiBridgeClients = new Map(); // res -> { id, visible, ts }
+const uiBridgeClients = new Map(); // res -> { id, bridgeId, visible, pageVisible, conversationId, ts, lastActiveTs }
+const pollingBridges = new Map();  // bridgeId -> { visible, pageVisible, conversationId, lastActiveTs }
 let bridgeSeq = 1;
+let focusReqSeq = 1;
+let pendingFocus = null; // { reqId, conversationId, parentConversationId, ts, delivered, triedIds }
 
-function broadcastFocusConversation(conversationId, parentConversationId = '') {
-  if (!conversationId) return 0;
-  // Pick best connected Sidecar host client (prefer visible pane, else newest background 0x0 frame)
-  let chosen = null;
+function pruneStalePollers(now = Date.now()) {
+  for (const [bid, info] of pollingBridges.entries()) {
+    if (now - (info.lastActiveTs || 0) > 15000) {
+      pollingBridges.delete(bid);
+    }
+  }
+}
+
+function updateBridgeMeta(bridgeId, { visible, pageVisible, conversationId } = {}) {
+  if (!bridgeId) return;
+  const now = Date.now();
+  const prev = pollingBridges.get(bridgeId) || {};
+  const next = {
+    visible: typeof visible === 'boolean' ? visible : Boolean(prev.visible),
+    pageVisible: typeof pageVisible === 'boolean' ? pageVisible : (prev.pageVisible !== false),
+    conversationId: conversationId || prev.conversationId || '',
+    lastActiveTs: now,
+  };
+  pollingBridges.set(bridgeId, next);
   for (const [clientRes, meta] of uiBridgeClients.entries()) {
-    if (clientRes.writableEnded) {
+    if (clientRes.writableEnded || clientRes.destroyed) {
       uiBridgeClients.delete(clientRes);
       continue;
     }
-    if (!chosen || (meta.visible && !chosen.meta.visible) || meta.ts > chosen.meta.ts) {
-      chosen = { res: clientRes, meta };
+    if (meta.bridgeId === bridgeId) {
+      meta.visible = next.visible;
+      meta.pageVisible = next.pageVisible;
+      if (next.conversationId) meta.conversationId = next.conversationId;
+      meta.lastActiveTs = now;
     }
   }
-  if (!chosen) return 0;
+}
+
+function rankUiBridgeClients(focusedConvId = '') {
+  const now = Date.now();
+  const ranked = [];
+  for (const [clientRes, meta] of uiBridgeClients.entries()) {
+    if (clientRes.writableEnded || clientRes.destroyed) {
+      uiBridgeClients.delete(clientRes);
+      continue;
+    }
+    const lastActive = meta.lastActiveTs || meta.ts || 0;
+    const fresh = now - lastActive < 15000;
+    const matchFocused = Boolean(focusedConvId && meta.conversationId === focusedConvId);
+    let tier = 0;
+    if (meta.visible && meta.pageVisible && matchFocused) tier = 4;
+    else if (meta.visible && meta.pageVisible) tier = 3;
+    else if (meta.pageVisible && matchFocused) tier = 2;
+    else if (meta.pageVisible && fresh) tier = 1;
+    ranked.push({ res: clientRes, meta, tier, lastActive });
+  }
+  ranked.sort((a, b) => (b.tier - a.tier) || (b.lastActive - a.lastActive) || (b.meta.ts - a.meta.ts));
+  return ranked;
+}
+
+function sendFocusToClient(entry, reqObj) {
   const payload = JSON.stringify({
     type: 'focus-conversation',
+    reqId: reqObj.reqId,
+    conversationId: reqObj.conversationId,
+    parentConversationId: reqObj.parentConversationId,
+    ts: reqObj.ts,
+  });
+  try {
+    entry.res.write(`data: ${payload}\n\n`);
+    reqObj.triedIds.add(entry.meta.id);
+    console.log(
+      `[antigravity-pet] focus req=${reqObj.reqId} target=${reqObj.conversationId.slice(0, 8)} via=sse#${entry.meta.id} tier=${entry.tier} vis=${entry.meta.visible ? 1 : 0}`
+    );
+    return true;
+  } catch {
+    uiBridgeClients.delete(entry.res);
+    return false;
+  }
+}
+
+function broadcastFocusConversation(conversationId, parentConversationId = '') {
+  if (!conversationId) return { sent: 0, clients: uiBridgeClients.size, pollingClients: 0, reqId: 0 };
+  pruneStalePollers();
+  const focusedConvId = resolveActiveConversationId();
+  const ranked = rankUiBridgeClients(focusedConvId);
+  const reqObj = {
+    reqId: focusReqSeq++,
     conversationId,
     parentConversationId,
     ts: Date.now(),
-  });
-  try {
-    chosen.res.write(`data: ${payload}\n\n`);
-    return 1;
-  } catch {
-    uiBridgeClients.delete(chosen.res);
-    return 0;
+    delivered: false,
+    triedIds: new Set(),
+  };
+  pendingFocus = reqObj;
+
+  let sent = 0;
+  for (const entry of ranked) {
+    if (sendFocusToClient(entry, reqObj)) {
+      sent = 1;
+      break;
+    }
   }
+
+  // If primary SSE client is half-open or buffered by proxy and does not ACK within 220ms,
+  // fail over to the next ranked SSE client (deduplicated client-side by reqId).
+  if (ranked.length > 1) {
+    const failover = setTimeout(() => {
+      if (pendingFocus !== reqObj || reqObj.delivered) return;
+      const nextRanked = rankUiBridgeClients(resolveActiveConversationId());
+      const next = nextRanked.find((e) => !reqObj.triedIds.has(e.meta.id));
+      if (next) sendFocusToClient(next, reqObj);
+    }, 220);
+    failover.unref?.();
+  }
+
+  return {
+    sent,
+    clients: ranked.length,
+    pollingClients: pollingBridges.size,
+    reqId: reqObj.reqId,
+  };
 }
 
 async function buildLiveSnapshot(convId) {
@@ -1236,21 +1329,72 @@ const server = createServer(async (req, res) => {
     // SSE stream for Sidecar host iframes to receive instant focus/jump commands (<5ms)
     if (req.method === 'GET' && pathname === '/api/ui/events') {
       const visible = url.searchParams.get('visible') === '1';
+      const pageVisible = url.searchParams.get('pageVisible') !== '0';
+      const bridgeId = String(url.searchParams.get('bridgeId') || '');
+      const conversationId = String(url.searchParams.get('conversationId') || '');
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache, no-store',
+        'Cache-Control': 'no-cache, no-store, no-transform',
         Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no',
       });
+      res.flushHeaders?.();
       res.write(': connected\n\n');
       const clientId = bridgeSeq++;
-      uiBridgeClients.set(res, { id: clientId, visible, ts: Date.now() });
+      const now = Date.now();
+      uiBridgeClients.set(res, {
+        id: clientId,
+        bridgeId,
+        visible,
+        pageVisible,
+        conversationId,
+        ts: now,
+        lastActiveTs: now,
+      });
+      if (bridgeId) {
+        updateBridgeMeta(bridgeId, { visible, pageVisible, conversationId });
+      }
       const ka = setInterval(() => {
-        if (!res.writableEnded) res.write(': ping\n\n');
+        if (!res.writableEnded && !res.destroyed) {
+          try {
+            res.write(': ping\n\n');
+          } catch {
+            clearInterval(ka);
+            uiBridgeClients.delete(res);
+          }
+        }
       }, 20000);
-      req.on('close', () => {
+      const cleanup = () => {
         clearInterval(ka);
         uiBridgeClients.delete(res);
+      };
+      req.on('close', cleanup);
+      res.on('close', cleanup);
+      return;
+    }
+
+    // Live visibility/focus metadata sync from Sidecar iframes (0x0 <-> visible Aux Pane)
+    if (req.method === 'POST' && pathname === '/api/ui/bridge-state') {
+      const data = await readJsonBody(req);
+      updateBridgeMeta(String(data.bridgeId || ''), {
+        visible: typeof data.visible === 'boolean' ? data.visible : undefined,
+        pageVisible: typeof data.pageVisible === 'boolean' ? data.pageVisible : undefined,
+        conversationId: String(data.conversationId || ''),
       });
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    // Delivery ACK from Sidecar iframe so focus-conversation executes at most once
+    if (req.method === 'POST' && pathname === '/api/ui/ack') {
+      const data = await readJsonBody(req);
+      const reqId = Number(data.reqId || 0);
+      const bridgeId = String(data.bridgeId || '');
+      if (bridgeId) updateBridgeMeta(bridgeId, {});
+      if (pendingFocus && reqId && pendingFocus.reqId === reqId) {
+        pendingFocus.delivered = true;
+      }
+      sendJson(res, 200, { ok: true });
       return;
     }
 
@@ -1259,8 +1403,14 @@ const server = createServer(async (req, res) => {
       const data = await readJsonBody(req);
       const targetId = String(data.conversationId || '');
       const parentId = String(data.parentConversationId || '');
-      const bridged = broadcastFocusConversation(targetId, parentId);
-      sendJson(res, 200, { ok: true, bridged: bridged > 0, clients: uiBridgeClients.size });
+      const result = broadcastFocusConversation(targetId, parentId);
+      const totalClients = Math.max(result.clients, result.pollingClients);
+      sendJson(res, 200, {
+        ok: true,
+        bridged: result.sent > 0 || result.pollingClients > 0,
+        clients: totalClients,
+        reqId: result.reqId,
+      });
       return;
     }
 
@@ -1304,10 +1454,41 @@ const server = createServer(async (req, res) => {
       return;
     }
 
-    // Live state snapshot
+    // Live state snapshot (also updates Sidecar iframe liveness & delivers poll-fallback focus)
     if (req.method === 'GET' && pathname === '/api/state') {
-      const convId = url.searchParams.get('conversationId') || process.env.ANTIGRAVITY_CONVERSATION_ID || resolveActiveConversationId();
-      sendJson(res, 200, await buildLiveSnapshot(convId));
+      const rawConv = url.searchParams.get('conversationId') || '';
+      const convId = rawConv || process.env.ANTIGRAVITY_CONVERSATION_ID || resolveActiveConversationId();
+      const bridgeId = url.searchParams.get('bridgeId') || '';
+      const isVisible = url.searchParams.get('visible') === '1';
+      const pageVisible = url.searchParams.get('pageVisible') !== '0';
+      if (bridgeId) {
+        updateBridgeMeta(bridgeId, { visible: isVisible, pageVisible, conversationId: rawConv });
+      }
+      const snap = await buildLiveSnapshot(convId);
+
+      // Guaranteed poll-fallback delivery if SSE was buffered by a reverse proxy or disconnected
+      if (bridgeId && pageVisible && pendingFocus && !pendingFocus.delivered) {
+        const age = Date.now() - pendingFocus.ts;
+        if (age < 5000 && (uiBridgeClients.size === 0 || age >= 260)) {
+          pruneStalePollers();
+          const hasOtherVisiblePoller = !isVisible && [...pollingBridges.entries()].some(
+            ([bid, info]) => bid !== bridgeId && info.visible && info.pageVisible && (Date.now() - info.lastActiveTs < 3500)
+          );
+          if (!hasOtherVisiblePoller) {
+            pendingFocus.delivered = true;
+            snap.pendingFocus = {
+              reqId: pendingFocus.reqId,
+              conversationId: pendingFocus.conversationId,
+              parentConversationId: pendingFocus.parentConversationId,
+            };
+            console.log(
+              `[antigravity-pet] focus req=${pendingFocus.reqId} target=${pendingFocus.conversationId.slice(0, 8)} via=poll(${bridgeId}) vis=${isVisible ? 1 : 0}`
+            );
+          }
+        }
+      }
+
+      sendJson(res, 200, snap);
       return;
     }
 

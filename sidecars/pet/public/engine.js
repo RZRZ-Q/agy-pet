@@ -246,7 +246,7 @@
     }
 
     setGlobalPointer(localX, localY) {
-      if (Math.hypot(localX - this.pointer.x, localY - this.pointer.y) >= 2) {
+      if (Math.hypot(localX - this.pointer.x, localY - this.pointer.y) >= 4) {
         this.pointer.lastMoveSec = this.timeSec;
       }
       this.pointer.x = localX;
@@ -1155,31 +1155,40 @@
       if (petMeta?.kind === 'spritesheet') {
         const sheet = this.spriteCache.get(petMeta.id);
         let gazeAngle = null;
-        const gazeFresh = (this.timeSec - this.pointer.lastMoveSec) < (this.pointer.inside ? 2.4 : 1.9);
+        const gazeFresh = (this.timeSec - this.pointer.lastMoveSec) < (this.pointer.inside ? 1.8 : 1.35);
         if (animState === 'idle' && gazeFresh && (this.pointer.inside || this.pointer.globalActive)) {
           const anchorX = this.main.x;
           const anchorY = fy - 208 * scale * (1 - (petMeta.gazeAnchor?.y ?? 0.3));
           const dx = this.pointer.x - anchorX;
           const dy = this.pointer.y - anchorY;
           if (Math.hypot(dx, dy) > 22) {
-            const rawAngle = ((Math.atan2(dy, dx) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+            // Soften downward pitch so typing in a bottom chat input maps to a friendly side-glance
+            // instead of bowing the head straight down; reserve straight-down gaze for close near-feet hover.
+            const closeBeneathFeet = Math.abs(dx) <= 48 && dy > 22 && dy <= 150;
+            const effDy = dy > 0 && !closeBeneathFeet ? dy * 0.42 : dy;
+            const fromTop = (((Math.atan2(effDy, dx) + Math.PI / 2) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
             const sector = (Math.PI * 2) / 16;
             const prevIdx = this.pointer.lastGazeIdx;
+            let chosenIdx;
             if (prevIdx >= 0) {
               const prevCenter = prevIdx * sector;
-              let diff = Math.abs(rawAngle - prevCenter);
+              let diff = Math.abs(fromTop - prevCenter);
               if (diff > Math.PI) diff = Math.PI * 2 - diff;
-              if (diff < sector * 0.64) {
-                gazeAngle = prevCenter;
-              } else {
-                const nextIdx = Math.round(rawAngle / sector) % 16;
-                this.pointer.lastGazeIdx = nextIdx;
-                gazeAngle = nextIdx * sector;
-              }
+              chosenIdx = diff < sector * 0.64 ? prevIdx : (Math.round(fromTop / sector) % 16);
             } else {
-              const nextIdx = Math.round(rawAngle / sector) % 16;
-              this.pointer.lastGazeIdx = nextIdx;
-              gazeAngle = nextIdx * sector;
+              chosenIdx = Math.round(fromTop / sector) % 16;
+            }
+            // Clamp strong head-bowed sectors (7=SSE, 8=S, 9=SSW) unless cursor is directly under feet
+            if (!closeBeneathFeet && (chosenIdx === 7 || chosenIdx === 8 || chosenIdx === 9)) {
+              if (chosenIdx === 8) {
+                chosenIdx = -1; // return to upright front-facing idle breathing
+              } else {
+                chosenIdx = chosenIdx === 7 ? 6 : 10;
+              }
+            }
+            this.pointer.lastGazeIdx = chosenIdx;
+            if (chosenIdx >= 0) {
+              gazeAngle = chosenIdx * sector - Math.PI / 2;
             }
           }
         } else if (!gazeFresh) {

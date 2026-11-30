@@ -223,16 +223,22 @@
 
     if (isSidecarIframe && window.sidecar?.ui?.toggleConversation) {
       window.sidecar.ui.toggleConversation(targetId);
+      if (stackExpanded) setStackExpanded(false);
       if (labelTitle) showToast(t('toastJumped', { title: labelTitle.slice(0, 18) }), 1600);
       return;
     }
 
+    const focusPromise = apiPost('/api/ui/focus', {
+      conversationId: targetId,
+      parentConversationId: parentId || '',
+    });
     postNative({ type: 'activateAntigravity' });
+    if (isOverlay && stackExpanded) {
+      setStackExpanded(false);
+    }
+
     try {
-      const res = await apiPost('/api/ui/focus', {
-        conversationId: targetId,
-        parentConversationId: parentId || '',
-      });
+      const res = await focusPromise;
       if (res.bridged) {
         if (labelTitle) showToast(t('toastJumped', { title: labelTitle.slice(0, 18) }), 1600);
       } else {
@@ -290,17 +296,62 @@
   }
 
   // -------------------------------------------------------------------------
-  // Sidecar Host SSE Listener (<5ms jump from Floating Overlay)
+  // Sidecar Host SSE + Poll-Fallback Bridge (<5ms jump from Floating Overlay)
   // -------------------------------------------------------------------------
-  if (isSidecarIframe && !isOverlay && typeof EventSource !== 'undefined') {
+  const bridgeId = isSidecarIframe && !isOverlay
+    ? `b_${Math.random().toString(36).slice(2, 10)}`
+    : '';
+  const isPaneVisible = () => window.innerWidth > 0 && window.innerHeight > 0;
+  const handledFocusReqIds = new Set();
+
+  function handleIncomingFocus(msg) {
+    if (!msg?.conversationId || !window.sidecar?.ui?.toggleConversation) return;
+    const reqId = Number(msg.reqId || 0);
+    if (reqId && handledFocusReqIds.has(reqId)) return;
+    if (reqId) {
+      handledFocusReqIds.add(reqId);
+      if (handledFocusReqIds.size > 40) {
+        const first = handledFocusReqIds.values().next().value;
+        handledFocusReqIds.delete(first);
+      }
+    }
+    window.sidecar.ui.toggleConversation(msg.conversationId);
+    if (reqId && bridgeId) {
+      apiPost('/api/ui/ack', { reqId, bridgeId }).catch(() => {});
+    }
+  }
+
+  let lastReportedPaneVis = null;
+  let lastReportedPageVis = null;
+  function reportBridgeState(force = false) {
+    if (!bridgeId) return;
+    const vis = isPaneVisible();
+    const pageVis = !document.hidden;
+    if (!force && vis === lastReportedPaneVis && pageVis === lastReportedPageVis) return;
+    lastReportedPaneVis = vis;
+    lastReportedPageVis = pageVis;
+    apiPost('/api/ui/bridge-state', {
+      bridgeId,
+      visible: vis,
+      pageVisible: pageVis,
+      conversationId: convId(),
+    }).catch(() => {});
+  }
+
+  if (bridgeId && typeof EventSource !== 'undefined') {
     const connectBridge = () => {
-      const vis = window.innerWidth > 0 && window.innerHeight > 0 ? '1' : '0';
-      const es = new EventSource(withTokenUrl(`/api/ui/events?visible=${vis}`));
+      const qs = new URLSearchParams({
+        bridgeId,
+        visible: isPaneVisible() ? '1' : '0',
+        pageVisible: document.hidden ? '0' : '1',
+        conversationId: convId(),
+      });
+      const es = new EventSource(withTokenUrl(`/api/ui/events?${qs.toString()}`));
       es.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data);
-          if (msg.type === 'focus-conversation' && msg.conversationId && window.sidecar?.ui?.toggleConversation) {
-            window.sidecar.ui.toggleConversation(msg.conversationId);
+          if (msg.type === 'focus-conversation') {
+            handleIncomingFocus(msg);
           }
         } catch {}
       };
@@ -310,6 +361,9 @@
       };
     };
     connectBridge();
+    window.addEventListener('resize', () => reportBridgeState(false));
+    document.addEventListener('visibilitychange', () => reportBridgeState(false));
+    window.addEventListener('focus', () => reportBridgeState(true));
   }
 
   // -------------------------------------------------------------------------
@@ -393,7 +447,15 @@
     },
   });
 
-  new ResizeObserver(() => terrarium.resize()).observe(canvasEl.parentElement);
+  new ResizeObserver(() => {
+    terrarium.resize();
+    if (isOverlay) syncNativeBounds();
+  }).observe(canvasEl.parentElement);
+
+  window.addEventListener('resize', () => {
+    terrarium.resize();
+    if (isOverlay) syncNativeBounds();
+  });
 
   canvasEl.addEventListener('pointermove', () => {
     const sub = terrarium.hoveredCompanion;
@@ -696,10 +758,15 @@
     }
 
     postNative({ type: 'setExpanded', expanded: stackExpanded });
-    requestAnimationFrame(() => {
+    const resync = () => {
       terrarium.resize();
       syncNativeBounds();
-    });
+    };
+    requestAnimationFrame(resync);
+    if (isOverlay) {
+      setTimeout(resync, 85);
+      setTimeout(resync, 210);
+    }
   }
 
   function buildComposeCard(items) {
@@ -1096,6 +1163,10 @@
 
       bannerListEl.appendChild(card);
     });
+
+    if (isOverlay) {
+      requestAnimationFrame(() => syncNativeBounds());
+    }
   }
 
   // Codex 3-Action Dock & Header Actions
@@ -1415,7 +1486,16 @@
 
   async function pollState() {
     try {
-      const snap = await apiGet(`/api/state?conversationId=${encodeURIComponent(convId())}`);
+      const qs = new URLSearchParams({ conversationId: convId() });
+      if (bridgeId) {
+        qs.set('bridgeId', bridgeId);
+        qs.set('visible', isPaneVisible() ? '1' : '0');
+        qs.set('pageVisible', document.hidden ? '0' : '1');
+      }
+      const snap = await apiGet(`/api/state?${qs.toString()}`);
+      if (snap?.pendingFocus && bridgeId) {
+        handleIncomingFocus(snap.pendingFocus);
+      }
       applySnapshot(snap);
     } catch {}
   }
@@ -1579,6 +1659,10 @@
           terrarium.resize();
           syncNativeBounds();
         });
+      },
+      syncBounds() {
+        terrarium.resize();
+        syncNativeBounds();
       },
       togglePopover() {
         setStackExpanded(!stackExpanded);

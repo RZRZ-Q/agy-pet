@@ -200,10 +200,10 @@
         const frames = Math.min(this.cols, customState.frames || this.rowFrames[row] || 1);
         col = pickTimedFrame(state, timeSec, frames, customState, globalSlowdown);
       } else if (state === 'idle' && this.hasGazeRows && gazeAngle !== null) {
-        // Codex v2 16-direction pointer gaze (rows 9 & 10)
-        // Angle in [0, 2pi), 0 = right, clockwise
-        const norm = ((gazeAngle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
-        const idx = Math.round((norm / (Math.PI * 2)) * 16) % 16;
+        // Codex v2 16-direction pointer gaze (rows 9 & 10):
+        // Cells run clockwise starting at 12 o'clock (UP = -pi/2 in screen atan2(dy, dx)).
+        const fromTop = (((gazeAngle + Math.PI / 2) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+        const idx = Math.round((fromTop / (Math.PI * 2)) * 16) % 16;
         row = idx < 8 ? 9 : 10;
         col = idx % 8;
       } else {

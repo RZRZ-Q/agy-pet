@@ -6,7 +6,7 @@
 
 **面向 Google Antigravity 的 Codex 同款无边框透明悬浮桌宠、多 Session 状态提醒与多 Agent 像素伴宠插件。**
 
-[![Version](https://img.shields.io/badge/version-0.4.0-3b82f6.svg)](plugin.json)
+[![Version](https://img.shields.io/badge/version-0.4.1-3b82f6.svg)](plugin.json)
 [![Platform](https://img.shields.io/badge/Antigravity-官方插件架构-10b981.svg)](plugin.json)
 [![Zero Patch](https://img.shields.io/badge/客户端魔改-零补丁-8b5cf6.svg)](#项目架构)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b.svg)](LICENSE)
