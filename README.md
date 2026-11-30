@@ -6,7 +6,7 @@
 
 **Codex-style frameless floating companion, multi-session monitor & pixel Swarm terrarium for Google Antigravity App.**
 
-[![Version](https://img.shields.io/badge/version-0.3.6-3b82f6.svg)](plugin.json)
+[![Version](https://img.shields.io/badge/version-0.3.7-3b82f6.svg)](plugin.json)
 [![Platform](https://img.shields.io/badge/Antigravity-Official%20Plugin-10b981.svg)](plugin.json)
 [![Zero Patch](https://img.shields.io/badge/Host%20Patching-Zero-8b5cf6.svg)](#architecture)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b.svg)](LICENSE)

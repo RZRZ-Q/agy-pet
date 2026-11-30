@@ -7,8 +7,9 @@ import WebKit
 // Persisted Overlay Preferences
 // ---------------------------------------------------------------------------
 struct OverlayPrefs: Codable {
-    var attachMode: String = "antigravity" // "antigravity" | "desktop"
-    var size: String = "medium"            // "small" | "medium" | "large"
+    var prefsVersion: Int? = 2
+    var attachMode: String = "desktop" // "desktop" (all Spaces) | "antigravity" (follow window)
+    var size: String = "medium"        // "small" | "medium" | "large"
     var offsetFromRight: Double = 36
     var offsetFromBottom: Double = 14
     var desktopX: Double? = nil
@@ -83,6 +84,7 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var lastGazeX: Int = -99999
     private var lastGazeY: Int = -99999
     private var lastAgyFrame: NSRect? = nil
+    private var previousFrontApp: NSRunningApplication? = nil
 
     private var gazeTimer: Timer?
     private var windowTimer: Timer?
@@ -108,7 +110,17 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 
     private func loadPrefs() {
         guard let data = try? Data(contentsOf: prefsFileUrl),
-              let decoded = try? JSONDecoder().decode(OverlayPrefs.self, from: data) else {
+              var decoded = try? JSONDecoder().decode(OverlayPrefs.self, from: data) else {
+            return
+        }
+        // Migrate legacy v1 default ("antigravity") -> "desktop" so pet stays visible across Spaces
+        if (decoded.prefsVersion ?? 1) < 2 {
+            decoded.prefsVersion = 2
+            if decoded.attachMode == "antigravity" {
+                decoded.attachMode = "desktop"
+            }
+            prefs = decoded
+            savePrefs()
             return
         }
         prefs = decoded
@@ -160,10 +172,10 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
-        panel.level = .floating
+        panel.level = .statusBar
         panel.hidesOnDeactivate = false
         panel.isMovable = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.ignoresMouseEvents = false
 
         let config = WKWebViewConfiguration()
@@ -206,6 +218,20 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         }
         if let t = windowTimer { RunLoop.main.add(t, forMode: .common) }
 
+        // Re-assert overlay visibility smoothly across macOS Space swipes & display changes
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(handleActiveSpaceChanged),
+            name: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleScreenParametersChanged),
+            name: NSApplication.didChangeScreenParametersNotification,
+            object: nil
+        )
+
         // Parent sidecar watchdog
         if parentPid > 1 {
             watchdogTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
@@ -216,6 +242,31 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 }
             }
             if let t = watchdogTimer { RunLoop.main.add(t, forMode: .common) }
+        }
+    }
+
+    @objc private func handleActiveSpaceChanged() {
+        let reinforce = { [weak self] in
+            guard let self = self, self.panel != nil else { return }
+            self.panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            self.panel.level = .statusBar
+            if self.prefs.attachMode == "desktop" {
+                self.ensureOnScreen()
+                self.panel.orderFrontRegardless()
+            } else {
+                self.tickWindowAnchor()
+            }
+        }
+        reinforce()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: reinforce)
+    }
+
+    @objc private func handleScreenParametersChanged() {
+        if prefs.attachMode == "desktop" {
+            ensureOnScreen()
+            panel.orderFrontRegardless()
+        } else {
+            tickWindowAnchor()
         }
     }
 
@@ -240,6 +291,10 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private func setInputFocusMode(_ active: Bool) {
         inputFocused = active
         if active {
+            if let front = NSWorkspace.shared.frontmostApplication,
+               front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                previousFrontApp = front
+            }
             panel.ignoresMouseEvents = false
             if #available(macOS 14.0, *) {
                 NSApp.activate()
@@ -248,7 +303,17 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             }
             panel.makeKeyAndOrderFront(nil)
         } else {
-            activateAntigravity()
+            if let prev = previousFrontApp, !prev.isTerminated {
+                if #available(macOS 14.0, *) {
+                    NSApp.yieldActivation(to: prev)
+                    prev.activate()
+                } else {
+                    prev.activate(options: [.activateIgnoringOtherApps])
+                }
+            } else {
+                activateAntigravity()
+            }
+            previousFrontApp = nil
         }
     }
 
@@ -349,19 +414,47 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         return (frame, occluded)
     }
 
-    private func computeInitialOrigin(size: NSSize) -> NSPoint {
-        if prefs.attachMode == "desktop", let dx = prefs.desktopX, let dy = prefs.desktopY {
-            return NSPoint(x: dx, y: dy)
-        }
+    private func isPointOnAnyScreen(_ pt: NSPoint) -> Bool {
+        NSScreen.screens.contains { $0.frame.contains(pt) }
+    }
+
+    private func defaultDesktopOrigin(size: NSSize) -> NSPoint {
         if let st = findAntigravityWindowState() {
             lastAgyFrame = st.frame
-            return NSPoint(
+            let raw = NSRect(
                 x: st.frame.maxX - size.width - CGFloat(prefs.offsetFromRight),
-                y: st.frame.minY + CGFloat(prefs.offsetFromBottom)
+                y: st.frame.minY + CGFloat(prefs.offsetFromBottom),
+                width: size.width,
+                height: size.height
             )
+            return clampHorizontallyToScreen(raw).origin
         }
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
-        return NSPoint(x: screen.maxX - size.width - 36, y: screen.minY + 24)
+        return NSPoint(x: screen.maxX - size.width - 28, y: screen.minY + 18)
+    }
+
+    private func computeInitialOrigin(size: NSSize) -> NSPoint {
+        if prefs.attachMode == "desktop" {
+            if let dx = prefs.desktopX, let dy = prefs.desktopY {
+                let anchor = NSPoint(x: CGFloat(dx) + size.width / 2, y: CGFloat(dy) + 40)
+                if isPointOnAnyScreen(anchor) {
+                    return NSPoint(x: dx, y: dy)
+                }
+            }
+            return defaultDesktopOrigin(size: size)
+        }
+        return defaultDesktopOrigin(size: size)
+    }
+
+    private func ensureOnScreen() {
+        guard panel != nil else { return }
+        let frame = panel.frame
+        let anchor = NSPoint(x: frame.midX, y: frame.minY + 40)
+        if !isPointOnAnyScreen(anchor) {
+            let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+            let safeOrigin = NSPoint(x: screen.maxX - frame.width - 28, y: screen.minY + 18)
+            panel.setFrameOrigin(safeOrigin)
+        }
     }
 
     private func clampHorizontallyToScreen(_ rect: NSRect) -> NSRect {
@@ -397,7 +490,10 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         applyDesiredSizeIfNeeded()
 
         if prefs.attachMode == "desktop" {
-            if !panel.isVisible { panel.orderFrontRegardless() }
+            ensureOnScreen()
+            if !panel.isVisible {
+                panel.orderFrontRegardless()
+            }
             return
         }
 
@@ -603,24 +699,24 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         sizeMenuItem.submenu = sizeSub
         menu.addItem(sizeMenuItem)
 
-        let modeMenuItem = NSMenuItem(title: t("窗口贴附", "Window Mode"), action: nil, keyEquivalent: "")
+        let modeMenuItem = NSMenuItem(title: t("窗口模式", "Window Mode"), action: nil, keyEquivalent: "")
         modeMenuItem.image = sfIcon("macwindow")
         let modeSub = NSMenu()
 
-        let attachItem = NSMenuItem(title: t("贴附 Antigravity 窗口", "Attach to Antigravity Window"), action: #selector(menuSetAttach(_:)), keyEquivalent: "")
-        attachItem.target = self
-        attachItem.representedObject = "antigravity"
-        attachItem.state = (prefs.attachMode == "antigravity") ? .on : .off
-        modeSub.addItem(attachItem)
-
-        let deskItem = NSMenuItem(title: t("全桌面常驻置顶", "Always On Top (Desktop)"), action: #selector(menuSetAttach(_:)), keyEquivalent: "")
+        let deskItem = NSMenuItem(title: t("全桌面常驻置顶（跨桌面可见）", "Always On Top (All Spaces)"), action: #selector(menuSetAttach(_:)), keyEquivalent: "")
         deskItem.target = self
         deskItem.representedObject = "desktop"
         deskItem.state = (prefs.attachMode == "desktop") ? .on : .off
         modeSub.addItem(deskItem)
 
+        let attachItem = NSMenuItem(title: t("仅贴附 Antigravity 窗口", "Follow Antigravity Window Only"), action: #selector(menuSetAttach(_:)), keyEquivalent: "")
+        attachItem.target = self
+        attachItem.representedObject = "antigravity"
+        attachItem.state = (prefs.attachMode == "antigravity") ? .on : .off
+        modeSub.addItem(attachItem)
+
         modeSub.addItem(.separator())
-        let resetItem = NSMenuItem(title: t("复位至窗口右下角", "Reset to Bottom-Right"), action: #selector(menuResetPosition), keyEquivalent: "")
+        let resetItem = NSMenuItem(title: t("复位至右下角", "Reset to Bottom-Right"), action: #selector(menuResetPosition), keyEquivalent: "")
         resetItem.target = self
         modeSub.addItem(resetItem)
 
@@ -674,6 +770,7 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 
     @objc private func menuSetAttach(_ sender: NSMenuItem) {
         guard let mode = sender.representedObject as? String else { return }
+        prefs.prefsVersion = 2
         prefs.attachMode = mode
         if mode == "desktop" {
             prefs.desktopX = Double(panel.frame.origin.x)
@@ -681,12 +778,22 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         }
         savePrefs()
         tickWindowAnchor()
+        if mode == "desktop" {
+            panel.orderFrontRegardless()
+        }
     }
 
     @objc private func menuResetPosition() {
-        prefs.attachMode = "antigravity"
         prefs.offsetFromRight = 36
         prefs.offsetFromBottom = 14
+        if prefs.attachMode == "desktop" {
+            let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+            let origin = NSPoint(x: screen.maxX - panel.frame.width - 28, y: screen.minY + 18)
+            prefs.desktopX = Double(origin.x)
+            prefs.desktopY = Double(origin.y)
+            panel.setFrameOrigin(origin)
+            panel.orderFrontRegardless()
+        }
         savePrefs()
         tickWindowAnchor()
     }
