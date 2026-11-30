@@ -1,7 +1,8 @@
 /**
  * Antigravity Pet Frontend Controller
- * Codex-style stacked & expandable floating banner deck, 3-action pill dock,
- * Sidecar SSE jump bridge, inline quick reply, live pet thumbnails, and Appearance drawer.
+ * Codex-style stacked & expandable floating banners, New Task / Reply compose switch,
+ * hover-pause & persistent waiting/error alerts, swipe-to-dismiss, optimistic feedback,
+ * double-click jump, hover-to-peek, live pet thumbnails, and Sidecar SSE jump bridge.
  */
 (() => {
   const I18N = window.PetI18n;
@@ -17,6 +18,8 @@
     close: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>',
     sendUp: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19V5"></path><path d="m5 12 7-7 7 7"></path></svg>',
   };
+
+  const ALERT_PRIORITY = { error: 4, waiting: 3, completed: 2, subagent: 1 };
 
   const urlParams = new URLSearchParams(location.search);
   const urlToken = urlParams.get('token') || '';
@@ -41,6 +44,7 @@
   const stackBarEl = $('stack-bar');
   const stackSummaryEl = $('stack-summary');
   const bannerListEl = $('banner-list');
+  const btnStackNewEl = $('btn-stack-new');
   const btnSoundEl = $('btn-sound');
   const btnStackCloseEl = $('btn-stack-close');
 
@@ -69,16 +73,28 @@
   let overlayRunning = false;
   let stackExpanded = false;
   let bannerSnoozed = false;
+  let peekActive = false;
+  let peekShowTimer = null;
+  let peekHideTimer = null;
+  let bannerHovering = false;
+  let composeNewOpen = false;
   let openReplySessionId = '';
   let highlightedSubId = '';
   let lastSeenAlertId = 0;
   let alertsBootstrapped = false;
   let unreadAlertKind = '';
   let activeAlert = null;
+  let alertBatchCompletedCount = 0;
+  let alertCreatedAt = 0;
   let alertHideTimer = null;
   let toastTimer = null;
   let renderedPetIdsKey = '';
   let lastBannerRenderSig = '';
+  let justSwiped = false;
+
+  // Per-session dismissal & optimistic reply maps
+  const dismissedBySession = new Map(); // sessionId -> updatedAt at dismissal
+  const optimisticSent = new Map();     // sessionId -> expiresAtMs
 
   function postNative(payload) {
     try {
@@ -195,10 +211,15 @@
   }
 
   // -------------------------------------------------------------------------
-  // Cross-Session / Subagent Jump & Quick Reply
+  // Cross-Session / Subagent Jump, Quick Reply & New Background Task
   // -------------------------------------------------------------------------
   async function focusConversation(targetId, parentId = '', labelTitle = '') {
     if (!targetId || targetId.startsWith('demo-')) return;
+
+    // Clear persistent waiting/error alert for this target once user jumps to handle it
+    if (activeAlert && (activeAlert.conversationId === targetId || activeAlert.parentConversationId === targetId)) {
+      clearActiveAlert();
+    }
 
     if (isSidecarIframe && window.sidecar?.ui?.toggleConversation) {
       window.sidecar.ui.toggleConversation(targetId);
@@ -223,18 +244,48 @@
   async function sendQuickReply(session, text) {
     const msg = String(text || '').trim();
     if (!msg || !session?.id) return;
+    // Optimistic UI feedback immediately before roundtrip completes!
+    optimisticSent.set(session.id, Date.now() + 6000);
+    if (activeAlert && (activeAlert.conversationId === session.id || activeAlert.parentConversationId === session.id)) {
+      clearActiveAlert();
+    }
+    openReplySessionId = '';
+    postNative({ type: 'focusInput', active: false });
+    if (currentSnapshot) renderBannerDeck(currentSnapshot, { force: true });
+    showToast(t('toastReplySent', { title: (session.title || '').slice(0, 16) }), 2000);
+
     try {
       await apiPost('/api/sessions/reply', {
         conversationId: session.id,
         projectId: session.projectId || '',
         message: msg,
       });
-      openReplySessionId = '';
-      postNative({ type: 'focusInput', active: false });
-      showToast(t('toastReplySent', { title: (session.title || '').slice(0, 16) }), 2000);
       await pollState();
     } catch (err) {
-      showToast(`Error: ${err.message}`, 2200);
+      optimisticSent.delete(session.id);
+      showToast(`Error: ${err.message}`, 2400);
+      if (currentSnapshot) renderBannerDeck(currentSnapshot, { force: true });
+    }
+  }
+
+  async function startNewBackgroundTask(text) {
+    const msg = String(text || '').trim();
+    if (!msg) return;
+    const focused = (currentSnapshot?.sessions || []).find((s) => s.isFocused) || (currentSnapshot?.sessions || [])[0];
+    composeNewOpen = false;
+    postNative({ type: 'focusInput', active: false });
+    terrarium.triggerTransient('working', 2.4, '');
+    showToast(t('toastTaskStarted'), 2200);
+    if (currentSnapshot) renderBannerDeck(currentSnapshot, { force: true });
+
+    try {
+      await apiPost('/api/sessions/new', {
+        message: msg,
+        projectId: focused?.projectId || '',
+      });
+      setTimeout(() => pollState(), 700);
+    } catch (err) {
+      showToast(`Error: ${err.message}`, 2400);
     }
   }
 
@@ -268,6 +319,26 @@
     onOverlayPointerDown() {
       postNative({ type: 'beginPossibleDrag' });
     },
+    onHoverMainChange(hovered) {
+      if (!isOverlay || stackExpanded) return;
+      clearTimeout(peekShowTimer);
+      clearTimeout(peekHideTimer);
+      if (hovered && bannerSnoozed) {
+        peekShowTimer = setTimeout(() => {
+          peekActive = true;
+          if (currentSnapshot) renderBannerDeck(currentSnapshot, { force: true });
+          syncNativeBounds();
+        }, 520);
+      } else if (!hovered && peekActive && !bannerHovering) {
+        peekHideTimer = setTimeout(() => {
+          if (!bannerHovering) {
+            peekActive = false;
+            if (currentSnapshot) renderBannerDeck(currentSnapshot, { force: true });
+            syncNativeBounds();
+          }
+        }, 360);
+      }
+    },
     onSpriteLoaded(petId) {
       const thumb = petGridEl?.querySelector(`canvas.pet-thumb[data-pet-id="${CSS.escape(petId)}"]`);
       const meta = (currentSnapshot?.pets || []).find((p) => p.id === petId);
@@ -280,6 +351,19 @@
       try {
         applySnapshot(await apiPost('/api/interact', { action: 'pet', conversationId: convId() }));
       } catch {}
+    },
+    onDoubleClickMain() {
+      const items = buildBannerItems(currentSnapshot);
+      const urgent = items.find((i) => i.status === 'waiting' || i.status === 'error') || items[0];
+      if (isOverlay) {
+        if (urgent) {
+          focusConversation(urgent.jumpId, urgent.parentId, urgent.title);
+        } else {
+          postNative({ type: 'activateAntigravity' });
+        }
+      } else {
+        setStackExpanded(!stackExpanded);
+      }
     },
     async onEatTreat() {
       showToast(t('toastFeed'), 1500);
@@ -299,7 +383,7 @@
             parentConversationId: sub.parentConversationId || '',
             title: sub.role,
             text: sub.activity || sub.lastText,
-          }, 6000);
+          });
         } else if (stackExpanded && currentSnapshot) {
           renderBannerDeck(currentSnapshot, { force: true });
         }
@@ -325,7 +409,82 @@
   canvasEl.addEventListener('pointerleave', () => hoverHintEl.classList.add('hidden'));
 
   // -------------------------------------------------------------------------
-  // Codex-Style Stacked & Expandable Floating Banner Deck
+  // Banner Notification Lifecycle (Hover-Pause + Persistent Waiting/Error)
+  // -------------------------------------------------------------------------
+  function isPersistentAlert(alert) {
+    return alert && (alert.kind === 'waiting' || alert.kind === 'error');
+  }
+
+  function clearActiveAlert() {
+    clearTimeout(alertHideTimer);
+    alertHideTimer = null;
+    activeAlert = null;
+    alertBatchCompletedCount = 0;
+  }
+
+  function scheduleAlertAutoDismiss(ms = 8500) {
+    clearTimeout(alertHideTimer);
+    alertHideTimer = null;
+    if (!activeAlert || isPersistentAlert(activeAlert) || bannerHovering) return;
+    alertHideTimer = setTimeout(() => {
+      if (bannerHovering) return;
+      clearActiveAlert();
+      if (currentSnapshot) renderBannerDeck(currentSnapshot, { force: true });
+      syncNativeBounds();
+    }, ms);
+  }
+
+  bannerStackEl?.addEventListener('pointerenter', () => {
+    bannerHovering = true;
+    clearTimeout(alertHideTimer);
+    clearTimeout(peekHideTimer);
+  });
+
+  bannerStackEl?.addEventListener('pointerleave', () => {
+    bannerHovering = false;
+    if (activeAlert && !isPersistentAlert(activeAlert)) {
+      scheduleAlertAutoDismiss(2800);
+    }
+    if (peekActive && !stackExpanded) {
+      peekHideTimer = setTimeout(() => {
+        if (!bannerHovering) {
+          peekActive = false;
+          if (currentSnapshot) renderBannerDeck(currentSnapshot, { force: true });
+          syncNativeBounds();
+        }
+      }, 360);
+    }
+  });
+
+  function promoteAlertBanner(alert) {
+    if (!alert) return;
+    const now = Date.now();
+    const incomingPrio = ALERT_PRIORITY[alert.kind] || 1;
+    const currentPrio = activeAlert ? (ALERT_PRIORITY[activeAlert.kind] || 1) : 0;
+
+    // Coalesce burst completions within 2.5s cleanly
+    if (activeAlert && activeAlert.kind === 'completed' && alert.kind === 'completed' && (now - alertCreatedAt) < 2500) {
+      alertBatchCompletedCount = Math.max(2, alertBatchCompletedCount + 1);
+      activeAlert = { ...alert, batchCount: alertBatchCompletedCount };
+      alertCreatedAt = now;
+    } else if (!activeAlert || incomingPrio >= currentPrio) {
+      activeAlert = alert;
+      alertBatchCompletedCount = alert.kind === 'completed' ? 1 : 0;
+      alertCreatedAt = now;
+    }
+
+    bannerSnoozed = false;
+    peekActive = false;
+    if (alert.conversationId) dismissedBySession.delete(alert.conversationId);
+    if (alert.parentConversationId) dismissedBySession.delete(alert.parentConversationId);
+
+    scheduleAlertAutoDismiss(8500);
+    if (currentSnapshot) renderBannerDeck(currentSnapshot, { force: true });
+    syncNativeBounds();
+  }
+
+  // -------------------------------------------------------------------------
+  // Codex-Style Stacked & Expandable Floating Banner Deck + Swipe-to-Dismiss
   // -------------------------------------------------------------------------
   function formatAge(ms) {
     if (!ms) return '';
@@ -339,6 +498,10 @@
   }
 
   function statusSubtitle(sess) {
+    const optExp = optimisticSent.get(sess.id);
+    if (optExp && optExp > Date.now()) {
+      return t('toastSentOptimistic');
+    }
     const statusLabelMap = {
       running: t('statusRunning'),
       waiting: t('statusWaiting'),
@@ -350,26 +513,12 @@
     return statusLabelMap[sess.status] || t('statusIdle');
   }
 
-  function promoteAlertBanner(alert, durationMs = 11000) {
-    if (!alert) return;
-    activeAlert = alert;
-    bannerSnoozed = false;
-    clearTimeout(alertHideTimer);
-    alertHideTimer = setTimeout(() => {
-      activeAlert = null;
-      if (currentSnapshot) renderBannerDeck(currentSnapshot, { force: true });
-      syncNativeBounds();
-    }, durationMs);
-    if (currentSnapshot) renderBannerDeck(currentSnapshot, { force: true });
-    syncNativeBounds();
-  }
-
   function buildBannerItems(snap) {
     const sessions = Array.isArray(snap?.sessions) ? snap.sessions : [];
     const items = [];
     const seen = new Set();
 
-    // 1. Fresh proactive alert promotes to front of stack
+    // 1. Active proactive alert promotes to front of stack
     if (activeAlert) {
       const prefixMap = {
         completed: t('alertDone'),
@@ -379,16 +528,20 @@
       };
       const matchSess = sessions.find((s) => s.id === (activeAlert.parentConversationId || activeAlert.conversationId));
       const targetId = activeAlert.conversationId || matchSess?.id || '';
-      const subText = activeAlert.text || prefixMap[activeAlert.kind] || '';
+      const subText = activeAlert.batchCount > 1
+        ? t('alertBatchDone', { n: activeAlert.batchCount })
+        : (activeAlert.text || prefixMap[activeAlert.kind] || '');
       items.push({
         id: matchSess?.id || targetId,
         jumpId: targetId,
         parentId: activeAlert.parentConversationId || '',
         projectId: matchSess?.projectId || '',
         title: activeAlert.title || matchSess?.title || targetId,
-        subtitle: prefixMap[activeAlert.kind] && subText && !subText.startsWith(prefixMap[activeAlert.kind])
-          ? `${prefixMap[activeAlert.kind]} · ${subText}`
-          : (subText || prefixMap[activeAlert.kind] || ''),
+        subtitle: activeAlert.batchCount > 1
+          ? subText
+          : (prefixMap[activeAlert.kind] && subText && !subText.startsWith(prefixMap[activeAlert.kind])
+              ? `${prefixMap[activeAlert.kind]} · ${subText}`
+              : (subText || prefixMap[activeAlert.kind] || '')),
         status: activeAlert.kind || 'completed',
         updatedAt: Date.now(),
         subagents: matchSess?.subagents || [],
@@ -399,10 +552,15 @@
       if (targetId) seen.add(targetId);
     }
 
-    // 2. Sessions ordered by live priority from backend
+    // 2. Sessions ordered by backend live priority (skip explicitly dismissed unchanged cards)
     for (const sess of sessions) {
       if (seen.has(sess.id)) continue;
+      const dismissedTs = dismissedBySession.get(sess.id);
+      if (!stackExpanded && dismissedTs && dismissedTs === (sess.updatedAt || 0) && sess.status !== 'running' && sess.status !== 'waiting') {
+        continue;
+      }
       seen.add(sess.id);
+      const isOptimistic = (optimisticSent.get(sess.id) || 0) > Date.now();
       items.push({
         id: sess.id,
         jumpId: sess.id,
@@ -410,10 +568,11 @@
         projectId: sess.projectId || '',
         title: sess.title || sess.id,
         subtitle: statusSubtitle(sess),
-        status: sess.status || 'idle',
+        status: isOptimistic ? 'running' : (sess.status || 'idle'),
         updatedAt: sess.updatedAt || 0,
         subagents: sess.subagents || [],
         isAlert: false,
+        isOptimistic,
         isFocused: Boolean(sess.isFocused),
       });
     }
@@ -421,16 +580,95 @@
     return items;
   }
 
-  function setStackExpanded(next, { focusReplyForId = '' } = {}) {
+  function attachSwipeDismiss(card, onDismiss) {
+    card.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return;
+      if (ev.target.closest('button, input, .reply-box')) return;
+      const startX = ev.clientX;
+      const startY = ev.clientY;
+      let dx = 0;
+      let swiping = false;
+
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+
+      const onMove = (mEv) => {
+        const curDx = mEv.clientX - startX;
+        const curDy = mEv.clientY - startY;
+        if (!swiping) {
+          if (Math.abs(curDx) > 10 && Math.abs(curDx) > Math.abs(curDy) * 1.4) {
+            swiping = true;
+            card.classList.add('swiping');
+          } else if (Math.abs(curDy) > 12) {
+            cleanup();
+            return;
+          }
+        }
+        if (swiping) {
+          dx = curDx;
+          card.style.transform = `translateX(${dx}px)`;
+          card.style.opacity = String(Math.max(0.22, 1 - Math.abs(dx) / 180));
+        }
+      };
+
+      const onUp = () => {
+        cleanup();
+        if (!swiping) return;
+        card.classList.remove('swiping');
+        justSwiped = true;
+        setTimeout(() => { justSwiped = false; }, 140);
+
+        if (Math.abs(dx) >= 72) {
+          card.classList.add(dx > 0 ? 'swipe-out-right' : 'swipe-out-left');
+          setTimeout(() => onDismiss(), 175);
+        } else {
+          card.style.transform = '';
+          card.style.opacity = '';
+        }
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    });
+  }
+
+  function dismissBannerItem(item) {
+    if (item.isAlert) {
+      clearActiveAlert();
+    } else if (item.id) {
+      dismissedBySession.set(item.id, item.updatedAt || Date.now());
+    }
+    if (!stackExpanded) {
+      const remaining = buildBannerItems(currentSnapshot);
+      if (remaining.length === 0) {
+        bannerSnoozed = true;
+        peekActive = false;
+      }
+    }
+    if (currentSnapshot) renderBannerDeck(currentSnapshot, { force: true });
+    syncNativeBounds();
+  }
+
+  function setStackExpanded(next, { focusReplyForId = '', openNewCompose = false } = {}) {
     stackExpanded = Boolean(next);
     if (stackExpanded) {
       bannerSnoozed = false;
+      peekActive = false;
       unreadAlertKind = '';
       dockDotEl?.classList.add('hidden');
+      composeNewOpen = Boolean(openNewCompose);
       if (focusReplyForId) {
+        composeNewOpen = false;
         openReplySessionId = focusReplyForId;
+      } else if (composeNewOpen) {
+        openReplySessionId = '';
       }
     } else {
+      composeNewOpen = false;
       openReplySessionId = '';
       postNative({ type: 'focusInput', active: false });
     }
@@ -447,7 +685,7 @@
       renderBannerDeck(currentSnapshot, { force: true });
     }
 
-    if (stackExpanded && focusReplyForId) {
+    if (stackExpanded && (focusReplyForId || openNewCompose)) {
       requestAnimationFrame(() => {
         const inp = bannerListEl.querySelector('.reply-input');
         if (inp) {
@@ -464,16 +702,120 @@
     });
   }
 
+  function buildComposeCard(items) {
+    const card = document.createElement('div');
+    card.className = 'banner-card compose-card reply-open';
+    card.style.setProperty('--idx', '0');
+
+    const head = document.createElement('div');
+    head.className = 'compose-head';
+
+    const tabs = document.createElement('div');
+    tabs.className = 'compose-tabs';
+
+    const tabNew = document.createElement('button');
+    tabNew.type = 'button';
+    tabNew.className = 'compose-tab active';
+    tabNew.textContent = t('composeTabNew');
+
+    const tabReply = document.createElement('button');
+    tabReply.type = 'button';
+    tabReply.className = 'compose-tab';
+    tabReply.textContent = t('composeTabReply');
+    tabReply.disabled = items.length === 0;
+    tabReply.addEventListener('click', () => {
+      const target = items.find((i) => i.status === 'waiting') || items[0];
+      if (!target) return;
+      composeNewOpen = false;
+      openReplySessionId = target.id;
+      renderBannerDeck(currentSnapshot, { force: true });
+      requestAnimationFrame(() => {
+        const inp = bannerListEl.querySelector('.reply-input');
+        if (inp) {
+          postNative({ type: 'focusInput', active: true });
+          inp.focus();
+        }
+      });
+    });
+
+    tabs.append(tabNew, tabReply);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'banner-act-btn';
+    closeBtn.innerHTML = ICONS.close;
+    closeBtn.setAttribute('aria-label', 'Close');
+    closeBtn.addEventListener('click', () => {
+      composeNewOpen = false;
+      postNative({ type: 'focusInput', active: false });
+      renderBannerDeck(currentSnapshot, { force: true });
+    });
+
+    head.append(tabs, closeBtn);
+    card.appendChild(head);
+
+    const rbox = document.createElement('div');
+    rbox.className = 'reply-box';
+
+    const composer = document.createElement('div');
+    composer.className = 'reply-composer';
+
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.className = 'reply-input';
+    inp.placeholder = t('newTaskPlaceholder');
+    inp.addEventListener('focus', () => postNative({ type: 'focusInput', active: true }));
+    inp.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && !ev.isComposing) {
+        ev.preventDefault();
+        startNewBackgroundTask(inp.value);
+      } else if (ev.key === 'Escape') {
+        ev.stopPropagation();
+        composeNewOpen = false;
+        postNative({ type: 'focusInput', active: false });
+        renderBannerDeck(currentSnapshot, { force: true });
+      }
+    });
+
+    const sendB = document.createElement('button');
+    sendB.type = 'button';
+    sendB.className = 'reply-send';
+    sendB.title = t('btnSend');
+    sendB.setAttribute('aria-label', t('btnSend'));
+    sendB.innerHTML = ICONS.sendUp;
+    sendB.addEventListener('click', () => startNewBackgroundTask(inp.value));
+
+    composer.append(inp, sendB);
+
+    const chips = document.createElement('div');
+    chips.className = 'quick-chips';
+    const presets = I18N.lang === 'zh'
+      ? ['总结最近改动', '跑测试并汇报结果', '检查未提交代码风险']
+      : ['Summarize recent changes', 'Run tests and report', 'Review uncommitted diff'];
+    for (const phrase of presets) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'q-chip';
+      chip.textContent = phrase;
+      chip.addEventListener('click', () => startNewBackgroundTask(phrase));
+      chips.appendChild(chip);
+    }
+
+    rbox.append(composer, chips);
+    card.appendChild(rbox);
+    return card;
+  }
+
   function renderBannerDeck(snap, { force = false } = {}) {
     if (!bannerStackEl || !bannerListEl) return;
 
-    // Preserve active typing / Chinese IME composition inside quick-reply input
+    // Preserve active typing / Chinese IME composition inside quick-reply or new-task input
     if (!force && document.activeElement && document.activeElement.classList.contains('reply-input')) {
       return;
     }
 
     const items = buildBannerItems(snap);
-    const shouldShow = stackExpanded || (isOverlay ? (!bannerSnoozed && items.length > 0) : Boolean(activeAlert));
+    const shouldShow = stackExpanded || (isOverlay ? ((!bannerSnoozed || peekActive) && items.length > 0) : Boolean(activeAlert));
 
     bannerStackEl.classList.toggle('hidden', !shouldShow);
     bannerStackEl.classList.toggle('expanded', stackExpanded);
@@ -494,14 +836,16 @@
     btnSoundEl.innerHTML = soundOn ? ICONS.bell : ICONS.bellOff;
     btnSoundEl.classList.toggle('active', soundOn);
     btnSoundEl.title = soundOn ? t('soundOn') : t('soundOff');
+    btnStackNewEl?.classList.toggle('active', composeNewOpen);
 
-    // Avoid redundant DOM churn on 1.5s poll so CSS hover/animations stay buttery smooth
+    // Avoid redundant DOM churn on 1.5s poll so CSS hover/swipe animations stay buttery smooth
     const renderSig = JSON.stringify({
       exp: stackExpanded,
+      compose: composeNewOpen,
       reply: openReplySessionId,
       hi: highlightedSubId,
       items: (stackExpanded ? items : items.slice(0, 3)).map((it) => [
-        it.id, it.title, it.subtitle, it.status, it.isAlert, it.subagents?.length || 0,
+        it.id, it.title, it.subtitle, it.status, it.isAlert, it.isOptimistic, it.subagents?.length || 0,
       ]),
     });
     if (!force && renderSig === lastBannerRenderSig) {
@@ -512,11 +856,17 @@
     bannerListEl.innerHTML = '';
     bannerListEl.classList.remove('has-depth-2', 'has-depth-3');
 
+    if (stackExpanded && composeNewOpen) {
+      bannerListEl.appendChild(buildComposeCard(items));
+    }
+
     if (items.length === 0) {
-      const empty = document.createElement('div');
-      empty.className = 'banner-empty';
-      empty.textContent = t('popEmpty');
-      bannerListEl.appendChild(empty);
+      if (!composeNewOpen) {
+        const empty = document.createElement('div');
+        empty.className = 'banner-empty';
+        empty.textContent = t('popEmpty');
+        bannerListEl.appendChild(empty);
+      }
       return;
     }
 
@@ -528,17 +878,19 @@
 
     visibleItems.forEach((item, index) => {
       const card = document.createElement('div');
-      card.className = `banner-card${openReplySessionId === item.id ? ' reply-open' : ''}`;
+      card.className = `banner-card${openReplySessionId === item.id ? ' reply-open' : ''}${item.isOptimistic ? ' optimistic-sent' : ''}`;
       if (!stackExpanded) {
         card.dataset.depth = String(index);
       } else {
-        card.style.setProperty('--idx', String(index));
+        card.style.setProperty('--idx', String(index + (composeNewOpen ? 1 : 0)));
       }
 
-      // Clicking banner body:
-      // - Stacked with >1 items: smoothly expands the full stack!
-      // - Stacked single item OR Expanded card: jumps straight to that session!
+      if (stackExpanded || index === 0) {
+        attachSwipeDismiss(card, () => dismissBannerItem(item));
+      }
+
       card.addEventListener('click', () => {
+        if (justSwiped) return;
         if (!stackExpanded && items.length > 1) {
           setStackExpanded(true);
         } else {
@@ -563,7 +915,6 @@
       title.title = item.title;
       head.appendChild(title);
 
-      // Collapsed stack depth counter (+N) on front card when multiple sessions are stacked
       if (!stackExpanded && index === 0 && items.length > 1) {
         const more = document.createElement('span');
         more.className = 'banner-stack-count';
@@ -578,7 +929,6 @@
         head.appendChild(age);
       }
 
-      // Inline hover actions (Reply + Open, plus Hide on collapsed front card)
       if (stackExpanded || index === 0) {
         const actions = document.createElement('div');
         actions.className = 'banner-actions';
@@ -595,6 +945,7 @@
             setStackExpanded(true, { focusReplyForId: item.id });
             return;
           }
+          composeNewOpen = false;
           openReplySessionId = openReplySessionId === item.id ? '' : item.id;
           renderBannerDeck(snap, { force: true });
           if (openReplySessionId === item.id) {
@@ -632,8 +983,9 @@
           hideBtn.innerHTML = ICONS.close;
           hideBtn.addEventListener('click', (ev) => {
             ev.stopPropagation();
-            activeAlert = null;
+            clearActiveAlert();
             bannerSnoozed = true;
+            peekActive = false;
             renderBannerDeck(snap, { force: true });
             syncNativeBounds();
           });
@@ -645,7 +997,6 @@
 
       card.appendChild(head);
 
-      // Line 2: Calm Codex activity / status subtitle
       if (item.subtitle) {
         const sub = document.createElement('div');
         sub.className = 'banner-subtitle';
@@ -653,7 +1004,6 @@
         card.appendChild(sub);
       }
 
-      // Expanded card extras: Nested Subagent / Swarm tree
       if (stackExpanded && Array.isArray(item.subagents) && item.subagents.length > 0) {
         const tree = document.createElement('div');
         tree.className = 'sub-tree';
@@ -691,7 +1041,6 @@
         card.appendChild(tree);
       }
 
-      // Expanded card extras: Codex Inline Pill Quick-Reply Composer
       if (stackExpanded && openReplySessionId === item.id) {
         const rbox = document.createElement('div');
         rbox.className = 'reply-box';
@@ -752,11 +1101,28 @@
   // Codex 3-Action Dock & Header Actions
   dockReplyEl?.addEventListener('click', () => {
     const items = buildBannerItems(currentSnapshot);
-    const target = items.find((i) => i.status === 'waiting') || items[0];
-    if (target) {
-      setStackExpanded(true, { focusReplyForId: target.id });
+    const waiting = items.find((i) => i.status === 'waiting');
+    if (waiting && !composeNewOpen) {
+      setStackExpanded(true, { focusReplyForId: waiting.id });
     } else {
-      setStackExpanded(true);
+      setStackExpanded(true, { openNewCompose: true });
+    }
+  });
+
+  btnStackNewEl?.addEventListener('click', () => {
+    composeNewOpen = !composeNewOpen;
+    if (composeNewOpen) openReplySessionId = '';
+    renderBannerDeck(currentSnapshot, { force: true });
+    if (composeNewOpen) {
+      requestAnimationFrame(() => {
+        const inp = bannerListEl.querySelector('.reply-input');
+        if (inp) {
+          postNative({ type: 'focusInput', active: true });
+          inp.focus();
+        }
+      });
+    } else {
+      postNative({ type: 'focusInput', active: false });
     }
   });
 
@@ -918,17 +1284,16 @@
       });
     }
     for (const el of [codexDockEl, stackBarEl, bannerListEl]) {
-      if (el && !el.classList.contains('hidden') && !bannerStackEl.classList.contains('hidden') || el === codexDockEl) {
-        if (!el || el.classList.contains('hidden')) continue;
-        const r = el.getBoundingClientRect();
-        if (r.width > 4 && r.height > 4) {
-          rects.push({
-            x: Math.round(r.left - 4),
-            y: Math.round(r.top - 4),
-            w: Math.round(r.width + 8),
-            h: Math.round(r.height + 8),
-          });
-        }
+      if (!el || el.classList.contains('hidden')) continue;
+      if (el !== codexDockEl && bannerStackEl.classList.contains('hidden')) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width > 4 && r.height > 4) {
+        rects.push({
+          x: Math.round(r.left - 4),
+          y: Math.round(r.top - 4),
+          w: Math.round(r.width + 8),
+          h: Math.round(r.height + 8),
+        });
       }
     }
     return rects;
@@ -974,7 +1339,6 @@
       : (isOverlay ? rawCompanions.slice(-2) : rawCompanions);
     terrarium.syncCompanions(companions);
 
-    // Update Dock Waveform & Sidecar Footer Summary
     const sum = snap.sessionSummary || { total: 0, running: 0, waiting: 0, subagentsRunning: 0 };
     const dotClass = sum.waiting > 0 ? 'waiting' : (sum.running > 0 ? 'running' : 'idle');
     if (hudSessDotEl) hudSessDotEl.className = `pill-dot ${dotClass}`;
@@ -996,12 +1360,18 @@
       dockActivityEl.title = `${t('dockJumpTitle')} (${summaryLabel})`;
     }
 
-    // Wake banner automatically if a session starts running or needs input
     if (bannerSnoozed && (sum.running > 0 || sum.waiting > 0)) {
       bannerSnoozed = false;
+      peekActive = false;
     }
 
-    // Proactive Transition Alerts -> Promote right onto top of Codex Banner Stack!
+    // Expire old optimistic states
+    const now = Date.now();
+    for (const [k, exp] of optimisticSent.entries()) {
+      if (exp <= now) optimisticSent.delete(k);
+    }
+
+    // Proactive Transition Alerts -> Promote onto top of Codex Banner Stack
     const newestAlert = (snap.alerts || [])[0];
     if (!alertsBootstrapped) {
       lastSeenAlertId = newestAlert?.id || 0;
@@ -1018,12 +1388,11 @@
       const animMap = { completed: 'jumping', waiting: 'waving', error: 'failed', subagent: 'waving' };
       terrarium.triggerTransient(animMap[newestAlert.kind] || 'waving', 3.2, '');
       playAlertChime(newestAlert.kind);
-      promoteAlertBanner(newestAlert, 11000);
+      promoteAlertBanner(newestAlert);
     }
 
     renderBannerDeck(snap);
 
-    // Sync drawer controls
     document.querySelectorAll('.seg-btn[data-scene]').forEach((b) => {
       b.classList.toggle('active', b.dataset.scene === effectiveScene);
     });
@@ -1214,6 +1583,9 @@
       togglePopover() {
         setStackExpanded(!stackExpanded);
       },
+      collapsePopover() {
+        if (stackExpanded) setStackExpanded(false);
+      },
       async pat() {
         terrarium.triggerPat();
         try {
@@ -1257,11 +1629,10 @@
     openDrawer(false);
   }
   if (urlParams.get('popover') === '1') {
-    setStackExpanded(true);
+    setStackExpanded(true, { openNewCompose: urlParams.get('compose') === '1' });
   }
   pollState();
   refreshOverlayStatus();
-  // Note: Sidecar background 0x0 iframes keep document.hidden === false
   setInterval(() => {
     if (!document.hidden) pollState();
   }, 1500);

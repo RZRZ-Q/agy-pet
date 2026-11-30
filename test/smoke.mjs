@@ -121,6 +121,14 @@ try {
     }).then((r) => r.json());
     assert.equal(afterScene.profile.scene, 'garden');
 
+    // Validate new-session endpoint rejects empty payload cleanly
+    const badNew = await fetch(`${baseUrl}/api/sessions/new`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ message: '   ' }),
+    });
+    assert.equal(badNew.status, 400);
+
     console.log('[PASS] Live sidecar HTTP + Auth + Care + Persistence tests');
   } finally {
     child.kill('SIGTERM');

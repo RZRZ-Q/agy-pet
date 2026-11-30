@@ -1098,8 +1098,13 @@ function execAgentApi(args, { projectId } = {}) {
   const exe = process.env.ANTIGRAVITY_AGENTAPI_EXE;
   const file = exe || 'agentapi';
   const execArgs = exe ? ['agentapi', ...args] : args;
-  const out = execFileSync(file, execArgs, { encoding: 'utf8', env });
-  return out.trim() ? JSON.parse(out) : {};
+  const out = execFileSync(file, execArgs, { encoding: 'utf8', env }).trim();
+  if (!out) return {};
+  try {
+    return JSON.parse(out);
+  } catch {
+    return { raw: out };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1274,6 +1279,27 @@ const server = createServer(async (req, res) => {
       lsConvCache.ts = 0;
       const prev = prevSessionSnapshot.get(targetId);
       prevSessionSnapshot.set(targetId, { running: true, waiting: false, subIds: prev?.subIds || new Set() });
+      sendJson(res, 200, { ok: true, result });
+      return;
+    }
+
+    // Start a brand-new Antigravity background conversation from floating overlay / sidecar
+    if (req.method === 'POST' && pathname === '/api/sessions/new') {
+      const data = await readJsonBody(req);
+      const message = String(data.message || '').trim();
+      const projectId = String(data.projectId || '').trim();
+      const title = String(data.title || '').trim();
+      const model = String(data.model || '').trim();
+      if (!message) {
+        sendJson(res, 400, { error: 'Missing message' });
+        return;
+      }
+      const args = ['new-conversation'];
+      if (model && /^[a-zA-Z0-9._-]+$/.test(model)) args.push(`--model=${model}`);
+      if (title) args.push(`--title=${title.slice(0, 80)}`);
+      args.push(message);
+      const result = execAgentApi(args, { projectId: projectId || undefined });
+      lsConvCache.ts = 0;
       sendJson(res, 200, { ok: true, result });
       return;
     }

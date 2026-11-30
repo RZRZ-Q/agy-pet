@@ -25,18 +25,53 @@
 
   const CODEX_DEFAULT_FRAMES = [6, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8];
 
-  const CODEX_FPS = {
-    idle: 5,
-    'walk-right': 10,
-    'walk-left': 10,
-    waving: 7,
-    jumping: 9,
-    failed: 8,
-    waiting: 5,
-    working: 8,
-    review: 6,
-    sleeping: 3,
+  // Official Codex Pets non-uniform per-frame durations (ms) for organic breathing & bounce
+  const CODEX_FRAME_TIMINGS = {
+    idle: [280, 110, 110, 140, 140, 320],
+    'walk-right': [120, 120, 120, 120, 120, 120, 120, 220],
+    'walk-left': [120, 120, 120, 120, 120, 120, 120, 220],
+    waving: [140, 140, 140, 280],
+    jumping: [140, 140, 140, 140, 280],
+    failed: [140, 140, 140, 140, 140, 140, 140, 240],
+    waiting: [150, 150, 150, 150, 150, 260],
+    working: [125, 110, 125, 110, 125, 170],
+    review: [170, 150, 150, 170, 150, 240],
+    sleeping: [360, 320, 320, 360, 320, 440],
   };
+
+  function pickTimedFrame(state, timeSec, frameCount, customState = null, globalSlowdown = 1) {
+    const n = Math.max(1, frameCount || 1);
+    if (n === 1) return 0;
+
+    let durations = null;
+    if (Array.isArray(customState?.frameDurations) && customState.frameDurations.length > 0) {
+      durations = customState.frameDurations;
+    } else if (typeof customState?.timing === 'number' && customState.timing > 0) {
+      durations = Array.from({ length: n }, () => customState.timing);
+    } else {
+      durations = CODEX_FRAME_TIMINGS[state] || null;
+    }
+
+    const scale = Math.max(0.25, Math.min(4, Number(customState?.slowdown ?? globalSlowdown) || 1));
+    if (!durations || durations.length === 0) {
+      return Math.floor((timeSec * 1000) / (150 * scale)) % n;
+    }
+
+    const fallback = durations[durations.length - 1] || 150;
+    let total = 0;
+    const active = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const d = Math.max(30, (Number(durations[i]) || fallback) * scale);
+      active[i] = d;
+      total += d;
+    }
+    let pos = ((timeSec * 1000) % total + total) % total;
+    for (let i = 0; i < n; i++) {
+      if (pos < active[i]) return i;
+      pos -= active[i];
+    }
+    return 0;
+  }
 
   class CodexSpriteSheet {
     constructor(petMeta, resolvedUrl, onLoad) {
@@ -159,11 +194,11 @@
 
       // Support custom animation override from pet.json if declared
       const customState = this.meta.animation?.states?.[state];
+      const globalSlowdown = this.meta.animation?.slowdown ?? 1;
       if (customState && typeof customState.row === 'number') {
         row = Math.min(this.rows - 1, Math.max(0, customState.row));
-        const frames = customState.frames || this.rowFrames[row] || 1;
-        const timing = customState.timing || 150;
-        col = Math.floor((timeSec * 1000) / timing) % Math.max(1, frames);
+        const frames = Math.min(this.cols, customState.frames || this.rowFrames[row] || 1);
+        col = pickTimedFrame(state, timeSec, frames, customState, globalSlowdown);
       } else if (state === 'idle' && this.hasGazeRows && gazeAngle !== null) {
         // Codex v2 16-direction pointer gaze (rows 9 & 10)
         // Angle in [0, 2pi), 0 = right, clockwise
@@ -174,8 +209,7 @@
       } else {
         row = Math.min(this.rows - 1, Math.max(0, row));
         const frames = Math.max(1, this.rowFrames[row] || 1);
-        const fps = CODEX_FPS[state] || 6;
-        col = Math.floor(timeSec * fps) % frames;
+        col = pickTimedFrame(state, timeSec, frames, customState, globalSlowdown);
       }
 
       const drawW = this.cellW * scale;

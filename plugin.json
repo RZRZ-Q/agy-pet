@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "antigravity-pet",
   "displayName": "Antigravity Pet",
-  "version": "0.3.7",
+  "version": "0.4.0",
   "license": "MIT",
   "description": "Official zero-patch pixel companion & Codex-style transparent floating pet for Google Antigravity — full Codex Pets (v1/v2 spritesheet & 16-angle gaze) compatibility, macOS frameless overlay mode, live hook/transcript sync, clickable subagent companions, and AI /hatch-pet creation.",
   "logo": "assets/logo.svg",

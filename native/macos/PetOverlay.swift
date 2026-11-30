@@ -90,6 +90,7 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var windowTimer: Timer?
     private var watchdogTimer: Timer?
     private var eventMonitor: Any?
+    private var globalMouseMonitor: Any?
 
     init(baseUrl: String, dataDir: String, parentPid: Int32, isChinese: Bool) {
         self.baseUrl = baseUrl
@@ -204,6 +205,15 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self] event in
             self?.handleMonitoredMouse(event)
             return event
+        }
+
+        // Global click monitor: clicking anywhere outside the expanded overlay smoothly collapses the banner stack
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            guard let self = self, self.expanded, !self.menuOpen, self.panel != nil else { return }
+            let pt = NSEvent.mouseLocation
+            if !self.panel.frame.contains(pt) {
+                self.webView.evaluateJavaScript("window.__petOverlay && window.__petOverlay.collapsePopover()", completionHandler: nil)
+            }
         }
 
         // 25Hz global mouse gaze tracking + smart multi-rect click-through
@@ -348,11 +358,27 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     }
 
     private func persistDraggedPosition() {
-        let frame = panel.frame
+        var frame = panel.frame
         if prefs.attachMode == "antigravity", let agy = lastAgyFrame ?? findAntigravityWindowState()?.frame {
             prefs.offsetFromRight = Double(agy.maxX - frame.maxX)
             prefs.offsetFromBottom = Double(frame.minY - agy.minY)
         } else {
+            // Gentle screen-edge magnetic snapping (within 24px of visible screen margins)
+            let anchor = NSPoint(x: frame.midX, y: frame.minY + 40)
+            if let scr = NSScreen.screens.first(where: { $0.frame.contains(anchor) }) ?? NSScreen.main {
+                let vf = scr.visibleFrame
+                let margin: CGFloat = 14
+                let snapThreshold: CGFloat = 26
+                if abs(frame.minX - vf.minX) < snapThreshold {
+                    frame.origin.x = vf.minX + margin
+                } else if abs(vf.maxX - frame.maxX) < snapThreshold {
+                    frame.origin.x = vf.maxX - frame.width - margin
+                }
+                if abs(frame.minY - vf.minY) < snapThreshold {
+                    frame.origin.y = vf.minY + margin
+                }
+                panel.setFrameOrigin(frame.origin)
+            }
             prefs.desktopX = Double(frame.origin.x)
             prefs.desktopY = Double(frame.origin.y)
         }

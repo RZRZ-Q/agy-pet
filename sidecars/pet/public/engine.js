@@ -24,15 +24,19 @@
   };
 
   class PetTerrarium {
-    constructor(canvas, { onPatMain, onEatTreat, onClickCompanion, onOverlayPointerDown, onSpriteLoaded } = {}) {
+    constructor(canvas, { onPatMain, onDoubleClickMain, onHoverMainChange, onEatTreat, onClickCompanion, onOverlayPointerDown, onSpriteLoaded } = {}) {
       this.canvas = canvas;
       this.ctx = canvas.getContext('2d');
       this.onPatMain = onPatMain;
+      this.onDoubleClickMain = onDoubleClickMain;
+      this.onHoverMainChange = onHoverMainChange;
       this.onEatTreat = onEatTreat;
       this.onClickCompanion = onClickCompanion;
       this.onOverlayPointerDown = onOverlayPointerDown;
       this.onSpriteLoaded = onSpriteLoaded;
       this.dragMoved = false;
+      this._patClickTimer = null;
+      this._hoveredMain = false;
 
       this.width = 320;
       this.height = 240;
@@ -78,7 +82,7 @@
       this.particles = [];
       this.ambient = [];
 
-      this.pointer = { x: 0, y: 0, inside: false, globalActive: false };
+      this.pointer = { x: 0, y: 0, inside: false, globalActive: false, lastMoveSec: -10, lastGazeIdx: -1 };
       this.timeSec = 0;
       this.lastTs = 0;
       this.rafId = null;
@@ -106,17 +110,30 @@
     #bindEvents() {
       this.canvas.addEventListener('pointermove', (e) => {
         const r = this.canvas.getBoundingClientRect();
-        this.pointer.x = e.clientX - r.left;
-        this.pointer.y = e.clientY - r.top;
+        const nx = e.clientX - r.left;
+        const ny = e.clientY - r.top;
+        if (Math.hypot(nx - this.pointer.x, ny - this.pointer.y) >= 1.5) {
+          this.pointer.lastMoveSec = this.timeSec;
+        }
+        this.pointer.x = nx;
+        this.pointer.y = ny;
         this.pointer.inside = true;
         this.hoveredCompanion = this.#hitTestCompanion(this.pointer.x, this.pointer.y);
-        const hitMain = this.#hitTestMain(this.pointer.x, this.pointer.y);
+        const hitMain = !this.hoveredCompanion && this.#hitTestMain(this.pointer.x, this.pointer.y);
+        if (hitMain !== this._hoveredMain) {
+          this._hoveredMain = hitMain;
+          this.onHoverMainChange?.(hitMain);
+        }
         this.canvas.style.cursor = this.hoveredCompanion || hitMain ? 'pointer' : 'default';
       });
 
       this.canvas.addEventListener('pointerleave', () => {
         this.pointer.inside = false;
         this.hoveredCompanion = null;
+        if (this._hoveredMain) {
+          this._hoveredMain = false;
+          this.onHoverMainChange?.(false);
+        }
         this.canvas.style.cursor = 'default';
       });
 
@@ -124,6 +141,20 @@
         if (e.button === 0 && this.overlayMode) {
           this.dragMoved = false;
           this.onOverlayPointerDown?.(e);
+        }
+      });
+
+      this.canvas.addEventListener('dblclick', (e) => {
+        if (this.dragMoved) return;
+        const r = this.canvas.getBoundingClientRect();
+        const cx = e.clientX - r.left;
+        const cy = e.clientY - r.top;
+        if (this.#hitTestMain(cx, cy)) {
+          clearTimeout(this._patClickTimer);
+          this._patClickTimer = null;
+          this.triggerTransient('jumping', 0.9, '');
+          this.spawnHaloParticles(this.main.x, this.mainFootY() - 78, 'sparkle', 4);
+          this.onDoubleClickMain?.();
         }
       });
 
@@ -144,10 +175,14 @@
           return;
         }
 
-        // 2. Check main pet click -> pat
+        // 2. Check main pet click -> pat (briefly debounced so double-click jumps cleanly without fake pat)
         if (this.#hitTestMain(cx, cy)) {
-          this.triggerPat();
-          this.onPatMain?.();
+          clearTimeout(this._patClickTimer);
+          this._patClickTimer = setTimeout(() => {
+            this._patClickTimer = null;
+            this.triggerPat();
+            this.onPatMain?.();
+          }, 210);
           return;
         }
 
@@ -211,6 +246,9 @@
     }
 
     setGlobalPointer(localX, localY) {
+      if (Math.hypot(localX - this.pointer.x, localY - this.pointer.y) >= 2) {
+        this.pointer.lastMoveSec = this.timeSec;
+      }
       this.pointer.x = localX;
       this.pointer.y = localY;
       this.pointer.globalActive = true;
@@ -1117,14 +1155,35 @@
       if (petMeta?.kind === 'spritesheet') {
         const sheet = this.spriteCache.get(petMeta.id);
         let gazeAngle = null;
-        if (animState === 'idle' && (this.pointer.inside || this.pointer.globalActive)) {
+        const gazeFresh = (this.timeSec - this.pointer.lastMoveSec) < (this.pointer.inside ? 2.4 : 1.9);
+        if (animState === 'idle' && gazeFresh && (this.pointer.inside || this.pointer.globalActive)) {
           const anchorX = this.main.x;
           const anchorY = fy - 208 * scale * (1 - (petMeta.gazeAnchor?.y ?? 0.3));
           const dx = this.pointer.x - anchorX;
           const dy = this.pointer.y - anchorY;
           if (Math.hypot(dx, dy) > 22) {
-            gazeAngle = Math.atan2(dy, dx);
+            const rawAngle = ((Math.atan2(dy, dx) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+            const sector = (Math.PI * 2) / 16;
+            const prevIdx = this.pointer.lastGazeIdx;
+            if (prevIdx >= 0) {
+              const prevCenter = prevIdx * sector;
+              let diff = Math.abs(rawAngle - prevCenter);
+              if (diff > Math.PI) diff = Math.PI * 2 - diff;
+              if (diff < sector * 0.64) {
+                gazeAngle = prevCenter;
+              } else {
+                const nextIdx = Math.round(rawAngle / sector) % 16;
+                this.pointer.lastGazeIdx = nextIdx;
+                gazeAngle = nextIdx * sector;
+              }
+            } else {
+              const nextIdx = Math.round(rawAngle / sector) % 16;
+              this.pointer.lastGazeIdx = nextIdx;
+              gazeAngle = nextIdx * sector;
+            }
           }
+        } else if (!gazeFresh) {
+          this.pointer.lastGazeIdx = -1;
         }
         const drawn = sheet?.draw(ctx, {
           x: this.main.x,
