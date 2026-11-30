@@ -1,12 +1,22 @@
 /**
  * Antigravity Pet Frontend Controller
- * Connects live multi-session tracker, Codex-style proactive alerts, quick reply,
- * Sidecar SSE jump bridge, theme sync, care interactions, and Wardrobe.
+ * Codex-style stacked & expandable floating banner deck, 3-action pill dock,
+ * Sidecar SSE jump bridge, inline quick reply, live pet thumbnails, and Appearance drawer.
  */
 (() => {
   const I18N = window.PetI18n;
   const t = I18N.t;
   const $ = (id) => document.getElementById(id);
+
+  const ICONS = {
+    bell: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path></svg>',
+    bellOff: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5"></path><path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"></path><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"></path><line x1="2" y1="2" x2="22" y2="22"></line></svg>',
+    checkSm: '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg>',
+    reply: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>',
+    jump: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7"></path><path d="M7 7h10v10"></path></svg>',
+    close: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>',
+    sendUp: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19V5"></path><path d="m5 12 7-7 7 7"></path></svg>',
+  };
 
   const urlParams = new URLSearchParams(location.search);
   const urlToken = urlParams.get('token') || '';
@@ -27,25 +37,18 @@
   const hudSessBtnEl = $('hud-sessions-btn');
   const hoverHintEl = $('hover-hint');
 
-  const sessionPillEl = $('session-pill');
-  const pillDotEl = $('pill-dot');
-  const pillTextEl = $('pill-text');
-  const pillBadgeEl = $('pill-badge');
-  const pillCaretEl = $('pill-caret');
-
-  const sessionPopoverEl = $('session-popover');
-  const popSummaryEl = $('pop-summary');
-  const sessionListEl = $('session-list');
+  const bannerStackEl = $('banner-stack');
+  const stackBarEl = $('stack-bar');
+  const stackSummaryEl = $('stack-summary');
+  const bannerListEl = $('banner-list');
   const btnSoundEl = $('btn-sound');
-  const popCloseEl = $('pop-close');
+  const btnStackCloseEl = $('btn-stack-close');
 
-  const statusAlertEl = $('status-alert');
-  const alertIconEl = $('alert-icon');
-  const alertBodyEl = $('alert-body');
-  const alertTitleEl = $('alert-title');
-  const alertTextEl = $('alert-text');
-  const alertJumpEl = $('alert-jump');
-  const alertCloseEl = $('alert-close');
+  const codexDockEl = $('codex-dock');
+  const dockReplyEl = $('dock-reply');
+  const dockActivityEl = $('dock-activity');
+  const dockDotEl = $('dock-dot');
+  const dockExpandEl = $('dock-expand');
 
   const drawerBackdropEl = $('drawer-backdrop');
   const drawerEl = $('wardrobe-drawer');
@@ -56,7 +59,7 @@
   const hatchInputEl = $('hatch-input');
   const toastEl = $('toast');
 
-  const SCENES = ['desk', 'garden', 'night'];
+  const SCENES = ['minimal', 'desk', 'garden', 'night'];
   const forcedScene = urlParams.get('scene') || '';
   const forcedPet = urlParams.get('pet') || '';
 
@@ -64,15 +67,18 @@
   let demoSwarmOn = false;
   let previewMood = '';
   let overlayRunning = false;
-  let popoverOpen = false;
+  let stackExpanded = false;
+  let bannerSnoozed = false;
   let openReplySessionId = '';
   let highlightedSubId = '';
   let lastSeenAlertId = 0;
   let alertsBootstrapped = false;
-  let unreadAlertCount = 0;
-  let activeAlertTarget = null;
+  let unreadAlertKind = '';
+  let activeAlert = null;
   let alertHideTimer = null;
   let toastTimer = null;
+  let renderedPetIdsKey = '';
+  let lastBannerRenderSig = '';
 
   function postNative(payload) {
     try {
@@ -108,7 +114,7 @@
     toastTimer = setTimeout(() => toastEl.classList.add('hidden'), ms);
   }
 
-  // Gentle 2-note Web Audio chime for Codex-style status alerts (when enabled)
+  // Gentle 2-note Web Audio chime for proactive status alerts (when enabled)
   function playAlertChime(kind) {
     if (!currentSnapshot?.profile?.soundEnabled) return;
     try {
@@ -122,7 +128,7 @@
         osc.type = 'sine';
         osc.frequency.value = freq;
         gain.gain.setValueAtTime(0.001, ctx.currentTime + i * 0.09);
-        gain.gain.exponentialRampToValueAtTime(0.06, ctx.currentTime + i * 0.09 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.055, ctx.currentTime + i * 0.09 + 0.02);
         gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.09 + 0.18);
         osc.connect(gain);
         gain.connect(ctx.destination);
@@ -134,7 +140,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // Theme Sync
+  // Theme Sync (Sidecar CSS vars + live macOS Dark/Light appearance)
   // -------------------------------------------------------------------------
   let isLightTheme = false;
 
@@ -176,12 +182,17 @@
       isLightTheme = window.matchMedia('(prefers-color-scheme: light)').matches;
     }
     document.documentElement.dataset.theme = isLightTheme ? 'light' : 'dark';
-    terrarium.setTheme(!isLightTheme);
+    terrarium.setTheme(!isLightTheme, !isOverlay && lum !== null ? bgRaw : '');
   }
 
   window.addEventListener('message', (e) => {
     if (e.data?.type === 'theme-change') requestAnimationFrame(syncTheme);
   });
+
+  if (window.matchMedia) {
+    const mq = window.matchMedia('(prefers-color-scheme: light)');
+    if (mq.addEventListener) mq.addEventListener('change', syncTheme);
+  }
 
   // -------------------------------------------------------------------------
   // Cross-Session / Subagent Jump & Quick Reply
@@ -189,14 +200,12 @@
   async function focusConversation(targetId, parentId = '', labelTitle = '') {
     if (!targetId || targetId.startsWith('demo-')) return;
 
-    // 1. Direct Sidecar host jump when inside Antigravity iframe
     if (isSidecarIframe && window.sidecar?.ui?.toggleConversation) {
       window.sidecar.ui.toggleConversation(targetId);
       if (labelTitle) showToast(t('toastJumped', { title: labelTitle.slice(0, 18) }), 1600);
       return;
     }
 
-    // 2. Floating Overlay -> Sidecar SSE <5ms Bridge + bring Antigravity frontmost
     postNative({ type: 'activateAntigravity' });
     try {
       const res = await apiPost('/api/ui/focus', {
@@ -230,7 +239,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // Sidecar Host SSE Listener (enables <5ms jump from Floating Overlay!)
+  // Sidecar Host SSE Listener (<5ms jump from Floating Overlay)
   // -------------------------------------------------------------------------
   if (isSidecarIframe && !isOverlay && typeof EventSource !== 'undefined') {
     const connectBridge = () => {
@@ -259,6 +268,13 @@
     onOverlayPointerDown() {
       postNative({ type: 'beginPossibleDrag' });
     },
+    onSpriteLoaded(petId) {
+      const thumb = petGridEl?.querySelector(`canvas.pet-thumb[data-pet-id="${CSS.escape(petId)}"]`);
+      const meta = (currentSnapshot?.pets || []).find((p) => p.id === petId);
+      if (thumb && meta) {
+        terrarium.renderPetThumbnail(thumb, meta);
+      }
+    },
     async onPatMain() {
       showToast(t('toastPat'), 1500);
       try {
@@ -275,21 +291,20 @@
       if (!sub) return;
       if (sub.conversationId && !sub.conversationId.startsWith('demo-')) {
         highlightedSubId = sub.conversationId;
-        // Jump directly to subagent conversation AND open popover if user wants details
         focusConversation(sub.conversationId, sub.parentConversationId || '', sub.role);
-        if (isOverlay && !popoverOpen && sub.lastText) {
-          showStatusAlert({
+        if (isOverlay && !stackExpanded && sub.lastText) {
+          promoteAlertBanner({
             kind: 'subagent',
             conversationId: sub.conversationId,
             parentConversationId: sub.parentConversationId || '',
             title: sub.role,
             text: sub.activity || sub.lastText,
-          }, 5000);
-        } else if (popoverOpen && currentSnapshot) {
-          renderSessionPopover(currentSnapshot);
+          }, 6000);
+        } else if (stackExpanded && currentSnapshot) {
+          renderBannerDeck(currentSnapshot, { force: true });
         }
       } else {
-        showToast(`${sub.role}: ${sub.activity || moodText(sub.mood)}`, 1800);
+        showToast(`${sub.role} · ${sub.activity || moodText(sub.mood)}`, 1800);
       }
     },
   });
@@ -301,7 +316,7 @@
     if (sub) {
       hoverHintEl.textContent = sub.conversationId.startsWith('demo-')
         ? `${sub.role} · ${moodText(sub.mood)}`
-        : `${sub.role} — ${t('clickToOpenSub')}`;
+        : `${sub.role} · ${t('clickToOpenSub')}`;
       hoverHintEl.classList.remove('hidden');
     } else {
       hoverHintEl.classList.add('hidden');
@@ -310,7 +325,7 @@
   canvasEl.addEventListener('pointerleave', () => hoverHintEl.classList.add('hidden'));
 
   // -------------------------------------------------------------------------
-  // Multi-Session Pill, Proactive Alerts & Expandable Popover
+  // Codex-Style Stacked & Expandable Floating Banner Deck
   // -------------------------------------------------------------------------
   function formatAge(ms) {
     if (!ms) return '';
@@ -323,175 +338,333 @@
     return `${Math.floor(hr / 24)}d`;
   }
 
-  function showStatusAlert(alert, durationMs = 8500) {
-    if (!alert || !statusAlertEl) return;
-    activeAlertTarget = alert;
-    const iconMap = { completed: '✅', waiting: '💬', error: '⚠️', subagent: '🤖' };
-    const prefixMap = {
-      completed: t('alertDone'),
-      waiting: t('alertWait'),
-      error: t('alertErr'),
-      subagent: t('alertSub'),
+  function statusSubtitle(sess) {
+    const statusLabelMap = {
+      running: t('statusRunning'),
+      waiting: t('statusWaiting'),
+      completed: t('statusDone'),
+      error: t('statusError'),
+      idle: t('statusIdle'),
     };
-    alertIconEl.textContent = iconMap[alert.kind] || '✨';
-    alertTitleEl.textContent = `${prefixMap[alert.kind] || ''} · ${alert.title || ''}`;
-    alertTextEl.textContent = alert.text || '';
-    statusAlertEl.classList.remove('hidden');
+    if (sess.activity) return sess.activity;
+    return statusLabelMap[sess.status] || t('statusIdle');
+  }
+
+  function promoteAlertBanner(alert, durationMs = 11000) {
+    if (!alert) return;
+    activeAlert = alert;
+    bannerSnoozed = false;
     clearTimeout(alertHideTimer);
     alertHideTimer = setTimeout(() => {
-      statusAlertEl.classList.add('hidden');
+      activeAlert = null;
+      if (currentSnapshot) renderBannerDeck(currentSnapshot, { force: true });
       syncNativeBounds();
     }, durationMs);
+    if (currentSnapshot) renderBannerDeck(currentSnapshot, { force: true });
     syncNativeBounds();
   }
 
-  alertBodyEl?.addEventListener('click', () => {
-    if (!activeAlertTarget) return;
-    statusAlertEl.classList.add('hidden');
-    setPopoverOpen(true);
-    openReplySessionId = activeAlertTarget.parentConversationId || activeAlertTarget.conversationId;
-    if (currentSnapshot) renderSessionPopover(currentSnapshot);
-  });
+  function buildBannerItems(snap) {
+    const sessions = Array.isArray(snap?.sessions) ? snap.sessions : [];
+    const items = [];
+    const seen = new Set();
 
-  alertJumpEl?.addEventListener('click', () => {
-    if (!activeAlertTarget) return;
-    statusAlertEl.classList.add('hidden');
-    focusConversation(
-      activeAlertTarget.conversationId,
-      activeAlertTarget.parentConversationId || '',
-      activeAlertTarget.title
-    );
-    syncNativeBounds();
-  });
+    // 1. Fresh proactive alert promotes to front of stack
+    if (activeAlert) {
+      const prefixMap = {
+        completed: t('alertDone'),
+        waiting: t('alertWait'),
+        error: t('alertErr'),
+        subagent: t('alertSub'),
+      };
+      const matchSess = sessions.find((s) => s.id === (activeAlert.parentConversationId || activeAlert.conversationId));
+      const targetId = activeAlert.conversationId || matchSess?.id || '';
+      const subText = activeAlert.text || prefixMap[activeAlert.kind] || '';
+      items.push({
+        id: matchSess?.id || targetId,
+        jumpId: targetId,
+        parentId: activeAlert.parentConversationId || '',
+        projectId: matchSess?.projectId || '',
+        title: activeAlert.title || matchSess?.title || targetId,
+        subtitle: prefixMap[activeAlert.kind] && subText && !subText.startsWith(prefixMap[activeAlert.kind])
+          ? `${prefixMap[activeAlert.kind]} · ${subText}`
+          : (subText || prefixMap[activeAlert.kind] || ''),
+        status: activeAlert.kind || 'completed',
+        updatedAt: Date.now(),
+        subagents: matchSess?.subagents || [],
+        isAlert: true,
+        isFocused: Boolean(matchSess?.isFocused),
+      });
+      if (matchSess?.id) seen.add(matchSess.id);
+      if (targetId) seen.add(targetId);
+    }
 
-  alertCloseEl?.addEventListener('click', () => {
-    statusAlertEl.classList.add('hidden');
-    syncNativeBounds();
-  });
+    // 2. Sessions ordered by live priority from backend
+    for (const sess of sessions) {
+      if (seen.has(sess.id)) continue;
+      seen.add(sess.id);
+      items.push({
+        id: sess.id,
+        jumpId: sess.id,
+        parentId: '',
+        projectId: sess.projectId || '',
+        title: sess.title || sess.id,
+        subtitle: statusSubtitle(sess),
+        status: sess.status || 'idle',
+        updatedAt: sess.updatedAt || 0,
+        subagents: sess.subagents || [],
+        isAlert: false,
+        isFocused: Boolean(sess.isFocused),
+      });
+    }
 
-  function setPopoverOpen(next) {
-    popoverOpen = Boolean(next);
-    sessionPopoverEl.classList.toggle('hidden', !popoverOpen);
-    if (pillCaretEl) pillCaretEl.textContent = popoverOpen ? '▴' : '▾';
-    if (popoverOpen) {
-      unreadAlertCount = 0;
-      pillBadgeEl?.classList.add('hidden');
-      if (currentSnapshot) renderSessionPopover(currentSnapshot);
+    return items;
+  }
+
+  function setStackExpanded(next, { focusReplyForId = '' } = {}) {
+    stackExpanded = Boolean(next);
+    if (stackExpanded) {
+      bannerSnoozed = false;
+      unreadAlertKind = '';
+      dockDotEl?.classList.add('hidden');
+      if (focusReplyForId) {
+        openReplySessionId = focusReplyForId;
+      }
     } else {
       openReplySessionId = '';
       postNative({ type: 'focusInput', active: false });
     }
-    postNative({ type: 'setExpanded', expanded: popoverOpen });
+
+    document.documentElement.classList.toggle('popover-open', stackExpanded);
+    bannerStackEl.classList.toggle('expanded', stackExpanded);
+    dockExpandEl?.setAttribute('aria-expanded', stackExpanded ? 'true' : 'false');
+    if (dockExpandEl) {
+      dockExpandEl.title = stackExpanded ? t('dockCollapseTitle') : t('dockExpandTitle');
+    }
+    hudSessBtnEl?.setAttribute('aria-expanded', stackExpanded ? 'true' : 'false');
+
+    if (currentSnapshot) {
+      renderBannerDeck(currentSnapshot, { force: true });
+    }
+
+    if (stackExpanded && focusReplyForId) {
+      requestAnimationFrame(() => {
+        const inp = bannerListEl.querySelector('.reply-input');
+        if (inp) {
+          postNative({ type: 'focusInput', active: true });
+          inp.focus();
+        }
+      });
+    }
+
+    postNative({ type: 'setExpanded', expanded: stackExpanded });
     requestAnimationFrame(() => {
       terrarium.resize();
       syncNativeBounds();
     });
   }
 
-  sessionPillEl?.addEventListener('click', () => setPopoverOpen(!popoverOpen));
-  hudSessBtnEl?.addEventListener('click', () => setPopoverOpen(!popoverOpen));
-  popCloseEl?.addEventListener('click', () => setPopoverOpen(false));
+  function renderBannerDeck(snap, { force = false } = {}) {
+    if (!bannerStackEl || !bannerListEl) return;
 
-  btnSoundEl?.addEventListener('click', async () => {
-    const next = !currentSnapshot?.profile?.soundEnabled;
-    try {
-      applySnapshot(await apiPost('/api/interact', { action: 'toggle-sound', enabled: next, conversationId: convId() }));
-      showToast(next ? t('soundOn') : t('soundOff'), 1500);
-    } catch {}
-  });
-
-  function renderSessionPopover(snap) {
-    if (!sessionListEl) return;
-    // Preserve active typing inside quick-reply input!
-    if (document.activeElement && document.activeElement.classList.contains('reply-input')) {
+    // Preserve active typing / Chinese IME composition inside quick-reply input
+    if (!force && document.activeElement && document.activeElement.classList.contains('reply-input')) {
       return;
     }
 
+    const items = buildBannerItems(snap);
+    const shouldShow = stackExpanded || (isOverlay ? (!bannerSnoozed && items.length > 0) : Boolean(activeAlert));
+
+    bannerStackEl.classList.toggle('hidden', !shouldShow);
+    bannerStackEl.classList.toggle('expanded', stackExpanded);
+    stackBarEl.classList.toggle('hidden', !stackExpanded);
+
+    // Suppress redundant Canvas activity bubble whenever the Codex floating banner is visible
+    terrarium.setSuppressActivityBubble(shouldShow);
+
+    if (!shouldShow) {
+      lastBannerRenderSig = '';
+      return;
+    }
+
+    // Update whisper-quiet floating header bar when expanded
     const sum = snap.sessionSummary || { running: 0, total: 0 };
-    popSummaryEl.textContent = t('popHeader', { run: sum.running || 0, total: sum.total || 0 });
-    btnSoundEl.textContent = snap.profile?.soundEnabled ? '🔔' : '🔕';
+    stackSummaryEl.textContent = t('popHeader', { run: sum.running || 0, total: sum.total || 0 });
+    const soundOn = Boolean(snap.profile?.soundEnabled);
+    btnSoundEl.innerHTML = soundOn ? ICONS.bell : ICONS.bellOff;
+    btnSoundEl.classList.toggle('active', soundOn);
+    btnSoundEl.title = soundOn ? t('soundOn') : t('soundOff');
 
-    sessionListEl.innerHTML = '';
-    const sessions = snap.sessions || [];
+    // Avoid redundant DOM churn on 1.5s poll so CSS hover/animations stay buttery smooth
+    const renderSig = JSON.stringify({
+      exp: stackExpanded,
+      reply: openReplySessionId,
+      hi: highlightedSubId,
+      items: (stackExpanded ? items : items.slice(0, 3)).map((it) => [
+        it.id, it.title, it.subtitle, it.status, it.isAlert, it.subagents?.length || 0,
+      ]),
+    });
+    if (!force && renderSig === lastBannerRenderSig) {
+      return;
+    }
+    lastBannerRenderSig = renderSig;
 
-    for (const sess of sessions) {
+    bannerListEl.innerHTML = '';
+    bannerListEl.classList.remove('has-depth-2', 'has-depth-3');
+
+    if (items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'banner-empty';
+      empty.textContent = t('popEmpty');
+      bannerListEl.appendChild(empty);
+      return;
+    }
+
+    const visibleItems = stackExpanded ? items.slice(0, 8) : items.slice(0, 3);
+    if (!stackExpanded) {
+      if (visibleItems.length === 2) bannerListEl.classList.add('has-depth-2');
+      else if (visibleItems.length >= 3) bannerListEl.classList.add('has-depth-3');
+    }
+
+    visibleItems.forEach((item, index) => {
       const card = document.createElement('div');
-      card.className = `sess-card${sess.isFocused ? ' focused' : ''}`;
+      card.className = `banner-card${openReplySessionId === item.id ? ' reply-open' : ''}`;
+      if (!stackExpanded) {
+        card.dataset.depth = String(index);
+      } else {
+        card.style.setProperty('--idx', String(index));
+      }
 
-      const top = document.createElement('div');
-      top.className = 'sess-top';
-
-      const dot = document.createElement('span');
-      dot.className = `pill-dot ${sess.status || 'idle'}`;
-
-      const title = document.createElement('div');
-      title.className = 'sess-title';
-      title.textContent = sess.title || sess.id;
-      title.title = sess.title || sess.id;
-      title.addEventListener('click', () => focusConversation(sess.id, '', sess.title));
-
-      const age = document.createElement('span');
-      age.className = 'sess-age';
-      age.textContent = formatAge(sess.updatedAt);
-
-      const btns = document.createElement('div');
-      btns.className = 'sess-btns';
-
-      const jumpBtn = document.createElement('button');
-      jumpBtn.type = 'button';
-      jumpBtn.className = 'sess-act-btn primary';
-      jumpBtn.textContent = t('btnLocate');
-      jumpBtn.addEventListener('click', () => focusConversation(sess.id, '', sess.title));
-
-      const replyBtn = document.createElement('button');
-      replyBtn.type = 'button';
-      replyBtn.className = 'sess-act-btn';
-      replyBtn.textContent = t('btnReply');
-      replyBtn.addEventListener('click', () => {
-        openReplySessionId = openReplySessionId === sess.id ? '' : sess.id;
-        renderSessionPopover(snap);
-        if (openReplySessionId === sess.id) {
-          requestAnimationFrame(() => {
-            const inp = card.querySelector('.reply-input');
-            if (inp) {
-              postNative({ type: 'focusInput', active: true });
-              inp.focus();
-            }
-          });
+      // Clicking banner body:
+      // - Stacked with >1 items: smoothly expands the full stack!
+      // - Stacked single item OR Expanded card: jumps straight to that session!
+      card.addEventListener('click', () => {
+        if (!stackExpanded && items.length > 1) {
+          setStackExpanded(true);
         } else {
-          postNative({ type: 'focusInput', active: false });
+          focusConversation(item.jumpId, item.parentId, item.title);
         }
       });
 
-      btns.append(jumpBtn, replyBtn);
-      top.append(dot, title, age, btns);
-      card.appendChild(top);
+      const head = document.createElement('div');
+      head.className = 'banner-head';
 
-      // Status / latest activity subtitle
-      const statusLabelMap = {
-        running: t('statusRunning'),
-        waiting: t('statusWaiting'),
-        completed: t('statusDone'),
-        error: t('statusError'),
-        idle: t('statusIdle'),
-      };
-      const sublineText = sess.activity
-        ? `${statusLabelMap[sess.status] || ''} · ${sess.activity}`
-        : (statusLabelMap[sess.status] || '');
-      if (sublineText) {
-        const subline = document.createElement('div');
-        subline.className = 'sess-subline';
-        subline.textContent = sublineText;
-        card.appendChild(subline);
+      const showDot = stackExpanded || item.status === 'running' || item.status === 'waiting' || item.status === 'error' || item.isAlert;
+      if (showDot) {
+        card.classList.add('has-dot');
+        const dot = document.createElement('span');
+        dot.className = `pill-dot ${item.status || 'idle'}`;
+        head.appendChild(dot);
       }
 
-      // Nested Subagent / Swarm tree (matches the mini pixel companions!)
-      if (Array.isArray(sess.subagents) && sess.subagents.length > 0) {
+      const title = document.createElement('div');
+      title.className = 'banner-title';
+      title.textContent = item.title;
+      title.title = item.title;
+      head.appendChild(title);
+
+      // Collapsed stack depth counter (+N) on front card when multiple sessions are stacked
+      if (!stackExpanded && index === 0 && items.length > 1) {
+        const more = document.createElement('span');
+        more.className = 'banner-stack-count';
+        more.textContent = t('stackMore', { n: items.length - 1 });
+        head.appendChild(more);
+      }
+
+      if (stackExpanded && item.updatedAt) {
+        const age = document.createElement('span');
+        age.className = 'banner-age';
+        age.textContent = formatAge(item.updatedAt);
+        head.appendChild(age);
+      }
+
+      // Inline hover actions (Reply + Open, plus Hide on collapsed front card)
+      if (stackExpanded || index === 0) {
+        const actions = document.createElement('div');
+        actions.className = 'banner-actions';
+
+        const replyBtn = document.createElement('button');
+        replyBtn.type = 'button';
+        replyBtn.className = `banner-act-btn${openReplySessionId === item.id ? ' active' : ''}`;
+        replyBtn.title = t('btnReply');
+        replyBtn.setAttribute('aria-label', t('btnReply'));
+        replyBtn.innerHTML = ICONS.reply;
+        replyBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          if (!stackExpanded) {
+            setStackExpanded(true, { focusReplyForId: item.id });
+            return;
+          }
+          openReplySessionId = openReplySessionId === item.id ? '' : item.id;
+          renderBannerDeck(snap, { force: true });
+          if (openReplySessionId === item.id) {
+            requestAnimationFrame(() => {
+              const inp = bannerListEl.querySelector('.reply-input');
+              if (inp) {
+                postNative({ type: 'focusInput', active: true });
+                inp.focus();
+              }
+            });
+          } else {
+            postNative({ type: 'focusInput', active: false });
+          }
+        });
+
+        const jumpBtn = document.createElement('button');
+        jumpBtn.type = 'button';
+        jumpBtn.className = 'banner-act-btn';
+        jumpBtn.title = t('btnLocate');
+        jumpBtn.setAttribute('aria-label', t('btnLocate'));
+        jumpBtn.innerHTML = ICONS.jump;
+        jumpBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          focusConversation(item.jumpId, item.parentId, item.title);
+        });
+
+        actions.append(replyBtn, jumpBtn);
+
+        if (!stackExpanded) {
+          const hideBtn = document.createElement('button');
+          hideBtn.type = 'button';
+          hideBtn.className = 'banner-act-btn';
+          hideBtn.title = t('dismissBanner');
+          hideBtn.setAttribute('aria-label', t('dismissBanner'));
+          hideBtn.innerHTML = ICONS.close;
+          hideBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            activeAlert = null;
+            bannerSnoozed = true;
+            renderBannerDeck(snap, { force: true });
+            syncNativeBounds();
+          });
+          actions.appendChild(hideBtn);
+        }
+
+        head.appendChild(actions);
+      }
+
+      card.appendChild(head);
+
+      // Line 2: Calm Codex activity / status subtitle
+      if (item.subtitle) {
+        const sub = document.createElement('div');
+        sub.className = 'banner-subtitle';
+        sub.textContent = item.subtitle;
+        card.appendChild(sub);
+      }
+
+      // Expanded card extras: Nested Subagent / Swarm tree
+      if (stackExpanded && Array.isArray(item.subagents) && item.subagents.length > 0) {
         const tree = document.createElement('div');
         tree.className = 'sub-tree';
-        for (const sub of sess.subagents.slice(-4)) {
+        for (const sub of item.subagents.slice(-4)) {
           const srow = document.createElement('div');
           srow.className = `sub-row${sub.conversationId === highlightedSubId ? ' highlight' : ''}`;
+          srow.title = sub.lastText || sub.activity || t('clickToOpenSub');
+          srow.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            focusConversation(sub.conversationId, item.id, sub.role);
+          });
 
           const sdot = document.createElement('span');
           sdot.className = `pill-dot ${sub.active ? 'running' : 'idle'}`;
@@ -500,32 +673,32 @@
           srole.className = 'sub-role';
           srole.textContent = sub.role;
 
+          const ssep = document.createElement('span');
+          ssep.className = 'sub-sep';
+          ssep.textContent = '·';
+
           const sinfo = document.createElement('span');
           sinfo.className = 'sub-info';
           sinfo.textContent = sub.activity || sub.lastText || moodText(sub.mood);
-          sinfo.title = sub.lastText || sub.activity || '';
 
-          const sjump = document.createElement('button');
-          sjump.type = 'button';
-          sjump.className = 'sess-act-btn';
-          sjump.textContent = t('btnLocate');
-          sjump.addEventListener('click', () => {
-            focusConversation(sub.conversationId, sess.id, sub.role);
-          });
+          const sjump = document.createElement('span');
+          sjump.className = 'sub-jump-icon';
+          sjump.innerHTML = ICONS.jump;
 
-          srow.append(sdot, srole, sinfo, sjump);
+          srow.append(sdot, srole, ssep, sinfo, sjump);
           tree.appendChild(srow);
         }
         card.appendChild(tree);
       }
 
-      // Inline Quick Reply input + 1-tap quick chips
-      if (openReplySessionId === sess.id) {
+      // Expanded card extras: Codex Inline Pill Quick-Reply Composer
+      if (stackExpanded && openReplySessionId === item.id) {
         const rbox = document.createElement('div');
         rbox.className = 'reply-box';
+        rbox.addEventListener('click', (ev) => ev.stopPropagation());
 
-        const rrow = document.createElement('div');
-        rrow.className = 'reply-row';
+        const composer = document.createElement('div');
+        composer.className = 'reply-composer';
 
         const inp = document.createElement('input');
         inp.type = 'text';
@@ -535,21 +708,24 @@
         inp.addEventListener('keydown', (ev) => {
           if (ev.key === 'Enter' && !ev.isComposing) {
             ev.preventDefault();
-            sendQuickReply(sess, inp.value);
+            sendQuickReply(item, inp.value);
           } else if (ev.key === 'Escape') {
+            ev.stopPropagation();
             openReplySessionId = '';
             postNative({ type: 'focusInput', active: false });
-            renderSessionPopover(snap);
+            renderBannerDeck(snap, { force: true });
           }
         });
 
         const sendB = document.createElement('button');
         sendB.type = 'button';
         sendB.className = 'reply-send';
-        sendB.textContent = t('btnSend');
-        sendB.addEventListener('click', () => sendQuickReply(sess, inp.value));
+        sendB.title = t('btnSend');
+        sendB.setAttribute('aria-label', t('btnSend'));
+        sendB.innerHTML = ICONS.sendUp;
+        sendB.addEventListener('click', () => sendQuickReply(item, inp.value));
 
-        rrow.append(inp, sendB);
+        composer.append(inp, sendB);
 
         const chips = document.createElement('div');
         chips.className = 'quick-chips';
@@ -561,20 +737,60 @@
           chip.type = 'button';
           chip.className = 'q-chip';
           chip.textContent = phrase;
-          chip.addEventListener('click', () => sendQuickReply(sess, phrase));
+          chip.addEventListener('click', () => sendQuickReply(item, phrase));
           chips.appendChild(chip);
         }
 
-        rbox.append(rrow, chips);
+        rbox.append(composer, chips);
         card.appendChild(rbox);
       }
 
-      sessionListEl.appendChild(card);
-    }
+      bannerListEl.appendChild(card);
+    });
   }
 
+  // Codex 3-Action Dock & Header Actions
+  dockReplyEl?.addEventListener('click', () => {
+    const items = buildBannerItems(currentSnapshot);
+    const target = items.find((i) => i.status === 'waiting') || items[0];
+    if (target) {
+      setStackExpanded(true, { focusReplyForId: target.id });
+    } else {
+      setStackExpanded(true);
+    }
+  });
+
+  dockActivityEl?.addEventListener('click', () => {
+    const items = buildBannerItems(currentSnapshot);
+    const target = items[0];
+    if (target) {
+      unreadAlertKind = '';
+      dockDotEl?.classList.add('hidden');
+      focusConversation(target.jumpId, target.parentId, target.title);
+    } else {
+      setStackExpanded(!stackExpanded);
+    }
+  });
+
+  dockExpandEl?.addEventListener('click', () => setStackExpanded(!stackExpanded));
+  hudSessBtnEl?.addEventListener('click', () => setStackExpanded(!stackExpanded));
+  btnStackCloseEl?.addEventListener('click', () => setStackExpanded(false));
+  bannerStackEl?.addEventListener('click', (ev) => {
+    if (!isOverlay && stackExpanded && ev.target === bannerStackEl) {
+      setStackExpanded(false);
+    }
+  });
+
+  btnSoundEl?.addEventListener('click', async () => {
+    const next = !currentSnapshot?.profile?.soundEnabled;
+    try {
+      applySnapshot(await apiPost('/api/interact', { action: 'toggle-sound', enabled: next, conversationId: convId() }));
+      showToast(next ? t('soundOn') : t('soundOff'), 1500);
+    } catch {}
+  });
+
   // -------------------------------------------------------------------------
-  // UI Rendering from Snapshot
+  // UI Rendering from Snapshot + Live Pet Thumbnails
   // -------------------------------------------------------------------------
   function moodText(mood) {
     const map = {
@@ -612,16 +828,39 @@
   }
 
   function renderPetGrid(snap) {
-    petGridEl.innerHTML = '';
+    const pets = snap.pets || [];
     const activeId = forcedPet || snap.profile?.activePetId;
-    for (const pet of snap.pets || []) {
+    const nextKey = pets.map((p) => p.id).join('|');
+
+    if (nextKey === renderedPetIdsKey && petGridEl.children.length === pets.length) {
+      petGridEl.querySelectorAll('.pet-card').forEach((card) => {
+        card.classList.toggle('active', card.dataset.petId === activeId);
+      });
+      return;
+    }
+
+    renderedPetIdsKey = nextKey;
+    petGridEl.innerHTML = '';
+
+    for (const pet of pets) {
       const btn = document.createElement('button');
       btn.type = 'button';
+      btn.dataset.petId = pet.id;
       btn.className = `pet-card${pet.id === activeId ? ' active' : ''}`;
 
-      const dot = document.createElement('span');
-      dot.className = 'pet-dot';
-      dot.style.background = /^#[0-9a-f]{3,8}$/i.test(pet.accent || '') ? pet.accent : '#3b82f6';
+      const thumbWrap = document.createElement('div');
+      thumbWrap.className = 'pet-thumb-wrap';
+
+      const thumbCanvas = document.createElement('canvas');
+      thumbCanvas.className = 'pet-thumb';
+      thumbCanvas.dataset.petId = pet.id;
+      terrarium.renderPetThumbnail(thumbCanvas, pet);
+
+      const check = document.createElement('span');
+      check.className = 'pet-active-check';
+      check.innerHTML = ICONS.checkSm;
+
+      thumbWrap.append(thumbCanvas, check);
 
       const meta = document.createElement('div');
       meta.className = 'pet-card-meta';
@@ -644,7 +883,7 @@
       desc.textContent = (I18N.lang === 'zh' && pet.descriptionZh) ? pet.descriptionZh : (pet.description || '');
 
       meta.append(nameRow, desc);
-      btn.append(dot, meta);
+      btn.append(thumbWrap, meta);
 
       btn.addEventListener('click', async () => {
         try {
@@ -673,15 +912,16 @@
     if (terrarium.companions.length > 0) {
       rects.push({
         x: 6,
-        y: Math.round(cRect.top + cRect.height * 0.42),
+        y: Math.round(cRect.top + cRect.height * 0.36),
         w: Math.round(window.innerWidth - 12),
-        h: Math.round(cRect.height * 0.56),
+        h: Math.round(cRect.height * 0.62),
       });
     }
-    for (const el of [sessionPillEl, statusAlertEl, sessionPopoverEl]) {
-      if (el && !el.classList.contains('hidden')) {
+    for (const el of [codexDockEl, stackBarEl, bannerListEl]) {
+      if (el && !el.classList.contains('hidden') && !bannerStackEl.classList.contains('hidden') || el === codexDockEl) {
+        if (!el || el.classList.contains('hidden')) continue;
         const r = el.getBoundingClientRect();
-        if (r.width > 0 && r.height > 0) {
+        if (r.width > 4 && r.height > 4) {
           rects.push({
             x: Math.round(r.left - 4),
             y: Math.round(r.top - 4),
@@ -698,7 +938,7 @@
     if (!isOverlay) return;
     postNative({
       type: 'state',
-      expanded: popoverOpen,
+      expanded: stackExpanded,
       rects: computeInteractiveRects(),
       ...extra,
     });
@@ -709,7 +949,7 @@
     currentSnapshot = snap;
 
     const effectivePetId = forcedPet || snap.profile?.activePetId || 'builtin:mochi';
-    const effectiveScene = forcedScene || snap.profile?.scene || 'desk';
+    const effectiveScene = forcedScene || snap.profile?.scene || 'minimal';
 
     terrarium.setPetsCatalog(snap.pets, withTokenUrl);
     terrarium.setActivePet(effectivePetId);
@@ -726,56 +966,62 @@
 
     xpFillEl.style.width = `${Math.round((snap.stats?.levelProgress || 0) * 100)}%`;
     xpTextEl.textContent = `${snap.stats?.xp || 0} XP`;
-    affinityTextEl.textContent = `♥ ${snap.stats?.affinity ?? 50}`;
+    affinityTextEl.textContent = String(snap.stats?.affinity ?? 50);
 
-    // Show current session's subagent mini-pets in BOTH Sidecar and Floating Overlay!
     const rawCompanions = snap.companions || [];
     const companions = demoSwarmOn
       ? buildDemoCompanions()
       : (isOverlay ? rawCompanions.slice(-2) : rawCompanions);
     terrarium.syncCompanions(companions);
 
-    // Update Multi-Session Pill & Footer Summary
+    // Update Dock Waveform & Sidecar Footer Summary
     const sum = snap.sessionSummary || { total: 0, running: 0, waiting: 0, subagentsRunning: 0 };
     const dotClass = sum.waiting > 0 ? 'waiting' : (sum.running > 0 ? 'running' : 'idle');
-    if (pillDotEl) pillDotEl.className = `pill-dot ${dotClass}`;
     if (hudSessDotEl) hudSessDotEl.className = `pill-dot ${dotClass}`;
 
     const pillParts = [];
     if (sum.waiting > 0) pillParts.push(t('pillWaiting', { n: sum.waiting }));
     else if (sum.running > 0) pillParts.push(t('pillRunning', { n: sum.running }));
-    else pillParts.push(t('pillSessions', { n: sum.total || 0 }));
+    else if ((sum.total || 0) > 0) pillParts.push(t('pillSessions', { n: sum.total }));
+    else pillParts.push(t('pillEmpty'));
 
     if (companions.length > 0) {
       pillParts.push(t('pillSubagents', { n: companions.length }));
     }
     const summaryLabel = pillParts.join(' · ');
-    if (pillTextEl) pillTextEl.textContent = summaryLabel;
     if (sessionStatEl) sessionStatEl.textContent = summaryLabel;
 
-    // Proactive Codex-style Transition Alerts!
+    if (dockActivityEl) {
+      dockActivityEl.className = `dock-btn dock-activity ${dotClass}`;
+      dockActivityEl.title = `${t('dockJumpTitle')} (${summaryLabel})`;
+    }
+
+    // Wake banner automatically if a session starts running or needs input
+    if (bannerSnoozed && (sum.running > 0 || sum.waiting > 0)) {
+      bannerSnoozed = false;
+    }
+
+    // Proactive Transition Alerts -> Promote right onto top of Codex Banner Stack!
     const newestAlert = (snap.alerts || [])[0];
     if (!alertsBootstrapped) {
       lastSeenAlertId = newestAlert?.id || 0;
       alertsBootstrapped = true;
     } else if (newestAlert && newestAlert.id > lastSeenAlertId) {
       lastSeenAlertId = newestAlert.id;
-      if (!popoverOpen) {
-        unreadAlertCount++;
-        if (pillBadgeEl) {
-          pillBadgeEl.textContent = String(unreadAlertCount);
-          pillBadgeEl.classList.remove('hidden');
+      if (!stackExpanded) {
+        unreadAlertKind = newestAlert.kind || 'completed';
+        if (dockDotEl) {
+          dockDotEl.className = `dock-badge-dot ${unreadAlertKind}`;
+          dockDotEl.classList.remove('hidden');
         }
       }
       const animMap = { completed: 'jumping', waiting: 'waving', error: 'failed', subagent: 'waving' };
       terrarium.triggerTransient(animMap[newestAlert.kind] || 'waving', 3.2, '');
       playAlertChime(newestAlert.kind);
-      showStatusAlert(newestAlert, 9000);
+      promoteAlertBanner(newestAlert, 11000);
     }
 
-    if (popoverOpen) {
-      renderSessionPopover(snap);
-    }
+    renderBannerDeck(snap);
 
     // Sync drawer controls
     document.querySelectorAll('.seg-btn[data-scene]').forEach((b) => {
@@ -786,7 +1032,6 @@
       renderPetGrid(snap);
     }
 
-    // Sync state + interactive hit rects to native macOS transparent overlay host
     syncNativeBounds({
       activePetId: effectivePetId,
       showSubagents: snap.profile?.showSubagents !== false,
@@ -807,7 +1052,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // Controls & Drawer
+  // Controls, Keyboard Ergonomics & Drawer
   // -------------------------------------------------------------------------
   function openDrawer(focusHatch = false) {
     drawerBackdropEl.classList.remove('hidden');
@@ -821,6 +1066,15 @@
     drawerEl.classList.add('hidden');
   }
 
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (!drawerEl.classList.contains('hidden')) {
+      closeDrawer();
+    } else if (stackExpanded) {
+      setStackExpanded(false);
+    }
+  });
+
   $('btn-feed').addEventListener('click', () => terrarium.dropTreat());
   $('btn-pat').addEventListener('click', async () => {
     terrarium.triggerPat();
@@ -831,7 +1085,7 @@
   });
 
   $('btn-scene').addEventListener('click', async () => {
-    const cur = currentSnapshot?.profile?.scene || 'desk';
+    const cur = currentSnapshot?.profile?.scene || 'minimal';
     const next = SCENES[(SCENES.indexOf(cur) + 1) % SCENES.length];
     try {
       applySnapshot(await apiPost('/api/interact', { action: 'set-scene', scene: next, conversationId: convId() }));
@@ -896,7 +1150,7 @@
 
   $('btn-do-hatch').addEventListener('click', triggerHatch);
   hatchInputEl.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !e.isComposing) {
       e.preventDefault();
       triggerHatch();
     }
@@ -935,9 +1189,11 @@
   }
 
   if (isOverlay) {
+    const initialSize = urlParams.get('size') || 'medium';
     document.documentElement.classList.add('overlay-mode');
+    document.documentElement.dataset.overlaySize = initialSize;
     document.body.style.background = 'transparent';
-    terrarium.setOverlayMode(true, urlParams.get('size') || 'medium');
+    terrarium.setOverlayMode(true, initialSize);
 
     window.__petOverlay = {
       setGlobalPointer(x, y) {
@@ -948,11 +1204,15 @@
         terrarium.markDragged();
       },
       setSize(size) {
+        document.documentElement.dataset.overlaySize = size;
         terrarium.setOverlaySize(size);
-        requestAnimationFrame(() => syncNativeBounds());
+        requestAnimationFrame(() => {
+          terrarium.resize();
+          syncNativeBounds();
+        });
       },
       togglePopover() {
-        setPopoverOpen(!popoverOpen);
+        setStackExpanded(!stackExpanded);
       },
       async pat() {
         terrarium.triggerPat();
@@ -997,11 +1257,11 @@
     openDrawer(false);
   }
   if (urlParams.get('popover') === '1') {
-    setPopoverOpen(true);
+    setStackExpanded(true);
   }
   pollState();
   refreshOverlayStatus();
-  // Note: Sidecar background 0x0 iframes keep document.hidden === false!
+  // Note: Sidecar background 0x0 iframes keep document.hidden === false
   setInterval(() => {
     if (!document.hidden) pollState();
   }, 1500);

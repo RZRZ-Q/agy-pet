@@ -158,7 +158,7 @@ function readProfile() {
   const file = join(getPersistentDataDir(), 'profile.json');
   const defaults = {
     activePetId: '', // empty => auto-pick first Codex pet if installed, else built-in 'mochi'
-    scene: 'desk',   // 'desk' | 'garden' | 'night'
+    scene: 'minimal', // 'minimal' | 'desk' | 'garden' | 'night'
     xp: 0,
     affinity: 50,
     treatsFed: 0,
@@ -224,7 +224,7 @@ const BUILTIN_PETS = [
     displayName: 'Pip',
     displayNameZh: '皮普企鹅',
     description: 'Calm pixel penguin in a scarf that waddles across your desk.',
-    descriptionZh: '围着小红围巾的淡定像素企鹅，陪你稳稳上线不慌张',
+    descriptionZh: '围着小蓝围巾的淡定像素企鹅，陪你稳稳上线不慌张',
     source: 'builtin',
     kind: 'procedural',
     species: 'penguin',
@@ -924,7 +924,7 @@ async function buildLiveSnapshot(convId) {
     },
     profile: {
       activePetId: profile.activePetId,
-      scene: profile.scene || 'desk',
+      scene: profile.scene || 'minimal',
       showSubagents: profile.showSubagents !== false,
       soundEnabled: Boolean(profile.soundEnabled),
     },
@@ -1320,7 +1320,7 @@ const server = createServer(async (req, res) => {
         profile.xp = (profile.xp || 0) + 8;
       } else if (action === 'select-pet' && typeof data.petId === 'string') {
         profile.activePetId = data.petId;
-      } else if (action === 'set-scene' && ['desk', 'garden', 'night'].includes(data.scene)) {
+      } else if (action === 'set-scene' && ['minimal', 'desk', 'garden', 'night'].includes(data.scene)) {
         profile.scene = data.scene;
       } else if (action === 'toggle-subagents') {
         profile.showSubagents = Boolean(data.enabled);

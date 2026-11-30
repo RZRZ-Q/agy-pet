@@ -2,10 +2,10 @@
  * Interactive Pixel Terrarium & Multi-Agent Swarm Engine.
  *
  * Manages:
- * - Main pet roaming, mouse gaze tracking, mood animations, speech bubbles
- * - Subagent / Swarm companion pets (each with nameplate, live mood dot, click-to-open chat!)
- * - Bouncing physics treats (coffee, onigiri, cookie, ramen) that the pet chases & eats
- * - Heart / star / petal / firefly particles + 3 theme-aware pixel backdrops (desk / garden / night)
+ * - Main pet roaming, 16-angle mouse gaze tracking, mood animations, animated Codex speech bubbles
+ * - Subagent / Swarm companion pets (floating glass nameplates, live mood dots, click-to-open chat)
+ * - Bouncing physics treats with dynamic floor contact shadows
+ * - Soft radial contact shadows + 4 curated atmospheric backdrops (minimal / desk / garden / night)
  */
 (function (scope) {
   const { CodexSpriteSheet, drawProceduralPet } = scope.PetSprites;
@@ -13,36 +13,41 @@
   const TREAT_ICONS = ['🍙', '☕', '🍪', '🍜', '🍓', '🧁'];
 
   const MOOD_DOT_COLORS = {
-    working: '#22c55e',
-    review: '#38bdf8',
-    waiting: '#f59e0b',
-    jumping: '#a855f7',
-    waving: '#ec4899',
-    failed: '#ef4444',
+    working: '#34d399',
+    review: '#60a5fa',
+    waiting: '#fbbf24',
+    jumping: '#c084fc',
+    waving: '#f472b6',
+    failed: '#f87171',
     sleeping: '#94a3b8',
-    idle: '#64748b',
+    idle: '#71717a',
   };
 
   class PetTerrarium {
-    constructor(canvas, { onPatMain, onEatTreat, onClickCompanion, onOverlayPointerDown } = {}) {
+    constructor(canvas, { onPatMain, onEatTreat, onClickCompanion, onOverlayPointerDown, onSpriteLoaded } = {}) {
       this.canvas = canvas;
       this.ctx = canvas.getContext('2d');
       this.onPatMain = onPatMain;
       this.onEatTreat = onEatTreat;
       this.onClickCompanion = onClickCompanion;
       this.onOverlayPointerDown = onOverlayPointerDown;
+      this.onSpriteLoaded = onSpriteLoaded;
       this.dragMoved = false;
 
       this.width = 320;
       this.height = 240;
       this.dpr = window.devicePixelRatio || 1;
       this.isDark = true;
-      this.scene = 'desk';
+      this.scene = 'minimal';
       this.overlayMode = false;
       this.overlaySize = 'medium';
+      this.hostBg = '';
+      this.suppressActivityBubble = false;
 
       this.spriteCache = new Map(); // petId -> CodexSpriteSheet
       this.petsById = new Map();
+      this.hasHydratedPet = false;
+      this.hasHydratedCompanions = false;
 
       // Main pet physics state
       this.main = {
@@ -59,17 +64,19 @@
         transientUntil: 0,
         bubbleText: '',
         bubbleUntil: 0,
+        bubbleStartSec: 0,
+        lastBubbleKey: '',
         activity: '',
       };
 
       // Subagent / Swarm companion actors
-      this.companions = []; // [{ conversationId, role, petId, mood, activity, x, targetX, facing, roamCd }]
+      this.companions = [];
       this.hoveredCompanion = null;
 
       // Interactive entities
-      this.treats = [];    // [{ x, y, vx, vy, icon, eaten }]
-      this.particles = []; // [{ x, y, vx, vy, text, color, life, maxLife }]
-      this.ambient = [];   // petals / stars / fireflies
+      this.treats = [];
+      this.particles = [];
+      this.ambient = [];
 
       this.pointer = { x: 0, y: 0, inside: false, globalActive: false };
       this.timeSec = 0;
@@ -84,13 +91,14 @@
 
     #initAmbient() {
       this.ambient = [];
-      for (let i = 0; i < 24; i++) {
+      for (let i = 0; i < 28; i++) {
         this.ambient.push({
           x: Math.random(),
           y: Math.random(),
-          s: 0.5 + Math.random() * 1.4,
+          s: 0.55 + Math.random() * 1.35,
           phase: Math.random() * Math.PI * 2,
-          speed: 0.02 + Math.random() * 0.04,
+          speed: 0.018 + Math.random() * 0.036,
+          tilt: Math.random() * Math.PI,
         });
       }
     }
@@ -128,22 +136,22 @@
         const cx = e.clientX - r.left;
         const cy = e.clientY - r.top;
 
-        // 1. Check companion click FIRST -> jump to subagent conversation!
+        // 1. Check companion click FIRST -> jump to subagent conversation
         const sub = this.#hitTestCompanion(cx, cy);
         if (sub) {
-          this.spawnParticles(sub.x, this.floorY() - 32, '💬', 3);
+          this.spawnParticles(sub.x, this.floorY() - 32, '✦', 3);
           this.onClickCompanion?.(sub);
           return;
         }
 
-        // 2. Check main pet click -> pat!
+        // 2. Check main pet click -> pat
         if (this.#hitTestMain(cx, cy)) {
           this.triggerPat();
           this.onPatMain?.();
           return;
         }
 
-        // 3. Clicking empty floor nudges pet to walk over there!
+        // 3. Clicking empty floor nudges pet to walk over
         if (!this.overlayMode && this.effectiveMainMood() === 'idle') {
           this.main.targetX = Math.max(46, Math.min(this.width - 46, cx));
           this.main.roamCooldown = 3.5;
@@ -156,28 +164,37 @@
     }
 
     floorY() {
-      if (this.overlayMode) return Math.round(this.height * 0.88);
-      return Math.round(this.height * 0.80);
+      if (this.overlayMode) return Math.round(this.height * 0.91);
+      return Math.round(this.height * 0.72);
+    }
+
+    mainFootY() {
+      if (this.overlayMode) return this.floorY() + 4;
+      return Math.min(this.height - 16, this.floorY() + Math.round(this.height * 0.11));
     }
 
     mainScale() {
       const pet = this.petsById.get(this.main.petId);
       if (this.overlayMode) {
         if (pet?.kind === 'spritesheet') {
-          const map = { small: 112, medium: 146, large: 186 };
+          const map = { small: 112, medium: 146, large: 184 };
           const desired = map[this.overlaySize] || 146;
-          const targetH = Math.min(desired, this.height * 0.74);
+          const targetH = Math.min(desired, this.height * 0.92);
           return targetH / 208;
         }
-        const pMap = { small: 0.92, medium: 1.24, large: 1.54 };
+        const pMap = { small: 0.92, medium: 1.24, large: 1.52 };
         return pMap[this.overlaySize] || 1.24;
       }
       const compact = this.height < 210 || this.width < 260;
       if (pet?.kind === 'spritesheet') {
-        const targetH = compact ? Math.min(92, this.height * 0.56) : Math.min(138, this.height * 0.52);
+        const targetH = compact ? Math.min(104, this.height * 0.60) : Math.min(168, this.height * 0.62);
         return targetH / 208;
       }
-      return compact ? 0.82 : Math.min(1.25, Math.max(0.85, this.height / 245));
+      return compact ? 0.86 : Math.min(1.32, Math.max(0.92, this.height / 230));
+    }
+
+    setSuppressActivityBubble(on) {
+      this.suppressActivityBubble = Boolean(on);
     }
 
     setOverlayMode(on, size = 'medium') {
@@ -200,7 +217,7 @@
     }
 
     getMainHitbox() {
-      const fy = this.floorY() + 6;
+      const fy = this.mainFootY();
       const pet = this.petsById.get(this.main.petId);
       const scale = this.mainScale();
       const h = pet?.kind === 'spritesheet' ? Math.round(188 * scale) : Math.round(78 * scale);
@@ -218,30 +235,35 @@
       return px >= hb.x && px <= hb.x + hb.w && py >= hb.y && py <= hb.y + hb.h;
     }
 
-    #companionSlotLayout(index, total) {
-      // Depth-layered flanking wing slots so companions never overlap the centered main pet!
-      const compact = this.width < 310;
-      const slots = compact
+    #companionSlotLayout(index) {
+      const compact = this.width < 355 || this.overlayMode;
+      // Keep companions firmly ON the floor surface in sidecar mode (never floating above horizon!)
+      const slots = this.overlayMode
         ? [
-            { xFrac: 0.16, yOff: -14 },
-            { xFrac: 0.84, yOff: -14 },
+            { xFrac: 0.16, yOff: -6 },
+            { xFrac: 0.84, yOff: -6 },
           ]
-        : [
-            { xFrac: 0.13, yOff: -16 },
-            { xFrac: 0.87, yOff: -16 },
-            { xFrac: 0.27, yOff: -28 },
-            { xFrac: 0.73, yOff: -28 },
-          ];
+        : (compact
+            ? [
+                { xFrac: 0.16, yOff: 14 },
+                { xFrac: 0.84, yOff: 14 },
+              ]
+            : [
+                { xFrac: 0.14, yOff: 18 },
+                { xFrac: 0.86, yOff: 18 },
+                { xFrac: 0.29, yOff: 8 },
+                { xFrac: 0.71, yOff: 8 },
+              ]);
       const s = slots[index % slots.length];
       return {
-        homeX: Math.max(28, Math.min(this.width - 28, this.width * s.xFrac)),
+        homeX: Math.max(32, Math.min(this.width - 32, this.width * s.xFrac)),
         yOff: s.yOff,
-        scale: compact ? 0.48 : (index >= 2 ? 0.52 : 0.58),
+        scale: compact ? 0.50 : (index >= 2 ? 0.52 : 0.58),
       };
     }
 
     #visibleCompanions() {
-      const cap = this.width < 310 ? 2 : 4;
+      const cap = (this.width < 355 || this.overlayMode) ? 2 : 4;
       return this.companions.slice(0, cap);
     }
 
@@ -269,10 +291,9 @@
       this.main.x = wasInit
         ? this.width * 0.5
         : Math.max(46, Math.min(this.width - 46, this.main.x));
-      this.main.y = this.floorY() + 6;
-      // Re-anchor companion home slots cleanly on resize
+      this.main.y = this.mainFootY();
       for (let i = 0; i < this.companions.length; i++) {
-        const layout = this.#companionSlotLayout(i, this.companions.length);
+        const layout = this.#companionSlotLayout(i);
         this.companions[i].homeX = layout.homeX;
         this.companions[i].yOff = layout.yOff;
         this.companions[i].scale = layout.scale;
@@ -280,12 +301,13 @@
       }
     }
 
-    setTheme(isDark) {
+    setTheme(isDark, hostBg = '') {
       this.isDark = Boolean(isDark);
+      this.hostBg = hostBg || '';
     }
 
     setScene(scene) {
-      this.scene = scene || 'desk';
+      this.scene = scene || 'minimal';
     }
 
     setPetsCatalog(pets, tokenUrlFn) {
@@ -293,16 +315,72 @@
       for (const p of pets || []) {
         this.petsById.set(p.id, p);
         if (p.kind === 'spritesheet' && !this.spriteCache.has(p.id)) {
-          this.spriteCache.set(p.id, new CodexSpriteSheet(p, tokenUrlFn(p.sheetUrl)));
+          this.spriteCache.set(
+            p.id,
+            new CodexSpriteSheet(p, tokenUrlFn(p.sheetUrl), () => {
+              this.onSpriteLoaded?.(p.id);
+            })
+          );
         }
       }
     }
 
-    setActivePet(petId) {
+    /**
+     * Render a crisp HiDPI thumbnail of any pet (Codex spritesheet or procedural pixel art)
+     * onto a small preview canvas inside the Wardrobe gallery.
+     */
+    renderPetThumbnail(targetCanvas, petMeta) {
+      if (!targetCanvas || !petMeta) return;
+      const cssW = 64;
+      const cssH = 64;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      if (targetCanvas.width !== Math.round(cssW * dpr)) {
+        targetCanvas.width = Math.round(cssW * dpr);
+        targetCanvas.height = Math.round(cssH * dpr);
+      }
+      const ctx = targetCanvas.getContext('2d');
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, cssW, cssH);
+
+      if (petMeta.kind === 'spritesheet') {
+        const sheet = this.spriteCache.get(petMeta.id);
+        if (sheet && sheet.loaded && !sheet.error) {
+          const scale = 60 / Math.max(1, sheet.cellH);
+          sheet.draw(ctx, {
+            x: cssW / 2,
+            y: cssH - 2,
+            scale,
+            state: 'idle',
+            timeSec: 0,
+            gazeAngle: null,
+          });
+          ctx.restore();
+          return;
+        }
+      }
+
+      drawProceduralPet(ctx, {
+        species: petMeta.species || 'cat',
+        x: cssW / 2,
+        y: cssH - 8,
+        scale: 0.74,
+        state: 'idle',
+        facing: 1,
+        timeSec: 0,
+      });
+      ctx.restore();
+    }
+
+    setActivePet(petId, { silent = false } = {}) {
+      const isFirst = !this.hasHydratedPet;
+      this.hasHydratedPet = true;
       if (this.main.petId !== petId) {
         this.main.petId = petId;
-        this.triggerTransient('waving', 2.4, scope.PetI18n?.pick('bubblePat') || 'Hi! ✨');
-        this.spawnParticles(this.main.x, this.floorY() - 50, '✨', 6);
+        if (!isFirst && !silent) {
+          this.triggerTransient('waving', 2.2, scope.PetI18n?.pick('bubblePat') || 'Ready');
+          this.spawnHaloParticles(this.main.x, this.mainFootY() - 62, 'sparkle', 5);
+        }
       }
     }
 
@@ -310,10 +388,10 @@
       const prev = this.main.liveMood;
       this.main.liveMood = mood || 'idle';
       this.main.activity = activity || '';
-      if (mood !== prev && mood === 'jumping') {
-        this.spawnParticles(this.main.x, this.floorY() - 60, '🎉', 5);
-      } else if (mood !== prev && mood === 'waving') {
-        this.spawnParticles(this.main.x, this.floorY() - 56, '✨', 4);
+      if (this.hasHydratedPet && mood !== prev && mood === 'jumping') {
+        this.spawnHaloParticles(this.main.x, this.mainFootY() - 72, 'sparkle', 6);
+      } else if (this.hasHydratedPet && mood !== prev && mood === 'waving') {
+        this.spawnHaloParticles(this.main.x, this.mainFootY() - 68, 'sparkle', 4);
       }
     }
 
@@ -332,7 +410,7 @@
       for (let i = 0; i < n; i++) {
         const item = ordered[i];
         const prev = existing.get(item.conversationId);
-        const layout = this.#companionSlotLayout(i, n);
+        const layout = this.#companionSlotLayout(i);
         if (prev) {
           prev.role = item.role;
           prev.mood = item.mood || 'idle';
@@ -358,9 +436,12 @@
             facing: layout.homeX < this.width * 0.5 ? 1 : -1,
             roamCd: 1.5 + Math.random() * 3,
           });
-          this.spawnParticles(layout.homeX, this.floorY() + layout.yOff - 32, '✨', 4);
+          if (this.hasHydratedCompanions) {
+            this.spawnHaloParticles(layout.homeX, this.floorY() + layout.yOff - 32, 'sparkle', 3);
+          }
         }
       }
+      this.hasHydratedCompanions = true;
       this.companions = next;
     }
 
@@ -369,14 +450,15 @@
       this.main.transientUntil = this.timeSec + durationSec;
       if (bubbleText) {
         this.main.bubbleText = bubbleText;
+        this.main.bubbleStartSec = this.timeSec;
         this.main.bubbleUntil = this.timeSec + Math.max(2.4, durationSec);
       }
     }
 
     triggerPat() {
-      const msg = scope.PetI18n?.pick('bubblePat') || 'Hehe! ♡';
+      const msg = scope.PetI18n?.pick('bubblePat') || 'Hehe ♡';
       this.triggerTransient('waving', 2.2, msg);
-      this.spawnParticles(this.main.x, this.floorY() - 64, '❤️', 5);
+      this.spawnHaloParticles(this.main.x, this.mainFootY() - 78, 'heart', 5);
     }
 
     dropTreat() {
@@ -392,16 +474,24 @@
       });
     }
 
-    spawnParticles(x, y, text, count = 4) {
+    spawnParticles(x, y, kind = 'sparkle', count = 4) {
+      this.spawnHaloParticles(x, y, kind === '♡' ? 'heart' : 'sparkle', count);
+    }
+
+    spawnHaloParticles(x, y, kind = 'sparkle', count = 4) {
       for (let i = 0; i < count; i++) {
+        const side = i % 2 === 0 ? -1 : 1;
+        const offsetX = side * (22 + Math.random() * 20);
+        const offsetY = (Math.random() - 0.6) * 20;
         this.particles.push({
-          x: x + (Math.random() - 0.5) * 28,
-          y: y + (Math.random() - 0.5) * 14,
-          vx: (Math.random() - 0.5) * 38,
-          vy: -32 - Math.random() * 36,
-          text,
+          x: x + offsetX,
+          y: y + offsetY,
+          vx: side * (12 + Math.random() * 18),
+          vy: -26 - Math.random() * 24,
+          kind,
+          size: 3.2 + Math.random() * 1.8,
           life: 0,
-          maxLife: 1.1 + Math.random() * 0.5,
+          maxLife: 0.95 + Math.random() * 0.4,
         });
       }
     }
@@ -434,7 +524,7 @@
     }
 
     #update(dt) {
-      const fy = this.floorY();
+      const fy = this.mainFootY();
       this.main.y = fy;
 
       // 1. Update bouncing treats
@@ -452,7 +542,7 @@
         }
       }
 
-      // 2. Main pet movement: chase treat OR roam peacefully when idle
+      // 2. Main pet movement
       const activeTreat = this.treats.find((tr) => !tr.eaten);
       const baseMood = this.effectiveMainMood();
 
@@ -460,9 +550,9 @@
         const dx = activeTreat.x - this.main.x;
         if (Math.abs(dx) < 22 && Math.abs(activeTreat.y - (fy - 6)) < 36) {
           activeTreat.eaten = true;
-          const msg = scope.PetI18n?.pick('bubbleFeed') || 'Yum!!';
+          const msg = scope.PetI18n?.pick('bubbleFeed') || 'Yum!';
           this.triggerTransient('jumping', 2.2, msg);
-          this.spawnParticles(activeTreat.x, fy - 42, '💖', 5);
+          this.spawnParticles(activeTreat.x, fy - 42, '♡', 5);
           this.onEatTreat?.();
         } else {
           const speed = 130;
@@ -473,7 +563,6 @@
         }
       } else if (baseMood === 'idle') {
         if (this.overlayMode) {
-          // Stay perched cleanly at center of floating overlay window
           const homeX = this.width * 0.5;
           const dx = homeX - this.main.x;
           if (Math.abs(dx) > 2) {
@@ -512,7 +601,7 @@
 
       this.treats = this.treats.filter((tr) => !tr.eaten);
 
-      // 3. Companion subagent pets gentle roaming strictly within their wing slot
+      // 3. Companion subagent pets gentle roaming strictly within wing slot
       for (const c of this.companions) {
         const home = c.homeX ?? c.x;
         const roamSpan = this.width < 310 ? 8 : 14;
@@ -534,7 +623,6 @@
             }
           }
         } else {
-          // Gently settle back onto home wing slot when actively working
           const dx = home - c.x;
           if (Math.abs(dx) > 1) {
             c.x += Math.sign(dx) * Math.min(Math.abs(dx), 40 * dt);
@@ -549,170 +637,390 @@
         p.life += dt;
         p.x += p.vx * dt;
         p.y += p.vy * dt;
-        p.vy += 40 * dt;
+        p.vy += 32 * dt;
       }
       this.particles = this.particles.filter((p) => p.life < p.maxLife);
     }
 
+    // -----------------------------------------------------------------------
+    // Curated Atmospheric Backdrops (Studio / Desk / Sakura / Night)
+    // -----------------------------------------------------------------------
     #renderBackdrop(ctx) {
       const w = this.width;
       const h = this.height;
       const fy = this.floorY();
 
+      if (this.scene === 'minimal') {
+        // Codex Studio: seamless IDE-integrated neutral stage with soft radial light
+        ctx.fillStyle = this.hostBg || (this.isDark ? '#121214' : '#fafafa');
+        ctx.fillRect(0, 0, w, h);
+
+        // Soft studio spotlight behind pet
+        const glow = ctx.createRadialGradient(w * 0.5, fy - 42, 8, w * 0.5, fy - 24, Math.max(w * 0.52, 160));
+        if (this.isDark) {
+          glow.addColorStop(0, 'rgba(255, 255, 255, 0.045)');
+          glow.addColorStop(0.6, 'rgba(255, 255, 255, 0.014)');
+          glow.addColorStop(1, 'rgba(255, 255, 255, 0)');
+        } else {
+          glow.addColorStop(0, 'rgba(0, 0, 0, 0.032)');
+          glow.addColorStop(0.6, 'rgba(0, 0, 0, 0.01)');
+          glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        }
+        ctx.fillStyle = glow;
+        ctx.fillRect(0, 0, w, h);
+
+        // Subtle architectural surface floor
+        const floorGrad = ctx.createLinearGradient(0, fy, 0, h);
+        if (this.isDark) {
+          floorGrad.addColorStop(0, 'rgba(255, 255, 255, 0.03)');
+          floorGrad.addColorStop(1, 'rgba(0, 0, 0, 0.16)');
+        } else {
+          floorGrad.addColorStop(0, 'rgba(0, 0, 0, 0.025)');
+          floorGrad.addColorStop(1, 'rgba(0, 0, 0, 0.05)');
+        }
+        ctx.fillStyle = floorGrad;
+        ctx.fillRect(0, fy, w, h - fy);
+
+        // Delicate fading hairline horizon
+        const lineGrad = ctx.createLinearGradient(0, 0, w, 0);
+        const lineCol = this.isDark ? 'rgba(255,255,255,0.09)' : 'rgba(0,0,0,0.075)';
+        lineGrad.addColorStop(0, 'transparent');
+        lineGrad.addColorStop(0.15, lineCol);
+        lineGrad.addColorStop(0.85, lineCol);
+        lineGrad.addColorStop(1, 'transparent');
+        ctx.fillStyle = lineGrad;
+        ctx.fillRect(0, fy, w, 1);
+
+        // Quiet floating ambient motes
+        for (const a of this.ambient.slice(0, 10)) {
+          const driftY = ((a.y * (fy - 24) - this.timeSec * 5 * a.s) % Math.max(40, fy - 24) + (fy - 24)) % Math.max(40, fy - 24);
+          const alpha = 0.06 + 0.08 * Math.abs(Math.sin(this.timeSec * 0.8 + a.phase));
+          ctx.fillStyle = this.isDark ? `rgba(255,255,255,${alpha.toFixed(3)})` : `rgba(0,0,0,${(alpha * 0.65).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(a.x * w, driftY + 10, a.s * 0.9, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        return;
+      }
+
       if (this.scene === 'night') {
         const sky = ctx.createLinearGradient(0, 0, 0, fy);
-        sky.addColorStop(0, '#0b1120');
-        sky.addColorStop(1, '#1e1b4b');
+        sky.addColorStop(0, '#0a0c13');
+        sky.addColorStop(0.65, '#121524');
+        sky.addColorStop(1, '#1a1d32');
         ctx.fillStyle = sky;
         ctx.fillRect(0, 0, w, fy);
 
-        // Twinkling pixel stars
+        // Twinkling multi-scale stars
         for (const a of this.ambient) {
-          const alpha = 0.25 + 0.65 * Math.abs(Math.sin(this.timeSec * 1.4 + a.phase));
-          ctx.fillStyle = `rgba(226, 232, 240, ${alpha.toFixed(2)})`;
-          ctx.fillRect(Math.round(a.x * w), Math.round(a.y * (fy - 18)), Math.ceil(a.s * 1.6), Math.ceil(a.s * 1.6));
-        }
-
-        // Crescent moon
-        ctx.fillStyle = '#fde68a';
-        ctx.beginPath();
-        ctx.arc(w - 42, 34, 14, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#111834';
-        ctx.beginPath();
-        ctx.arc(w - 36, 30, 12, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Terrace floor
-        ctx.fillStyle = '#1e293b';
-        ctx.fillRect(0, fy, w, h - fy);
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(0, fy, w, 3);
-      } else if (this.scene === 'garden') {
-        const sky = ctx.createLinearGradient(0, 0, 0, fy);
-        if (this.isDark) {
-          sky.addColorStop(0, '#1c192b');
-          sky.addColorStop(1, '#2f2238');
-        } else {
-          sky.addColorStop(0, '#eff6ff');
-          sky.addColorStop(1, '#fdf2f8');
-        }
-        ctx.fillStyle = sky;
-        ctx.fillRect(0, 0, w, fy);
-
-        // Drifting sakura petals
-        ctx.fillStyle = this.isDark ? 'rgba(244, 114, 182, 0.55)' : 'rgba(244, 114, 182, 0.75)';
-        for (const a of this.ambient.slice(0, 14)) {
-          const px = ((a.x * w + this.timeSec * 16 * a.s) % (w + 20)) - 10;
-          const py = ((a.y * fy + this.timeSec * 12 * a.s) % Math.max(40, fy));
-          ctx.fillRect(Math.round(px), Math.round(py), 4, 3);
-        }
-
-        // Soft meadow floor
-        ctx.fillStyle = this.isDark ? '#143326' : '#d1fae5';
-        ctx.fillRect(0, fy, w, h - fy);
-        ctx.fillStyle = this.isDark ? '#10b981' : '#34d399';
-        ctx.fillRect(0, fy, w, 3);
-      } else {
-        // Cozy Pixel Desk (theme-aware!)
-        const wall = ctx.createLinearGradient(0, 0, 0, fy);
-        if (this.isDark) {
-          wall.addColorStop(0, '#161822');
-          wall.addColorStop(1, '#1e2230');
-        } else {
-          wall.addColorStop(0, '#f8fafc');
-          wall.addColorStop(1, '#eef2f7');
-        }
-        ctx.fillStyle = wall;
-        ctx.fillRect(0, 0, w, fy);
-
-        // Subtle pixel window on upper right (only if pane tall enough)
-        if (h >= 180) {
-          const winW = 74;
-          const winH = 54;
-          const wx = w - winW - 18;
-          const wy = 16;
-          ctx.fillStyle = this.isDark ? '#0f172a' : '#dbeafe';
-          ctx.fillRect(wx, wy, winW, winH);
-          if (this.isDark) {
-            ctx.fillStyle = '#fde68a';
-            ctx.fillRect(wx + 50, wy + 12, 8, 8);
-            ctx.fillStyle = 'rgba(255,255,255,0.6)';
-            ctx.fillRect(wx + 16, wy + 14, 2, 2);
-            ctx.fillRect(wx + 32, wy + 26, 2, 2);
-          } else {
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(wx + 12 + Math.sin(this.timeSec * 0.4) * 5, wy + 14, 22, 8);
-            ctx.fillRect(wx + 40 - Math.sin(this.timeSec * 0.3) * 4, wy + 28, 18, 6);
-          }
-          ctx.strokeStyle = this.isDark ? '#334155' : '#cbd5e1';
-          ctx.lineWidth = 3;
-          ctx.strokeRect(wx, wy, winW, winH);
+          const alpha = 0.16 + 0.68 * Math.pow(Math.abs(Math.sin(this.timeSec * 1.15 + a.phase)), 1.6);
+          ctx.fillStyle = `rgba(235, 240, 255, ${alpha.toFixed(2)})`;
+          const r = a.s > 1.5 ? 1.3 : 0.85;
           ctx.beginPath();
-          ctx.moveTo(wx + winW / 2, wy);
-          ctx.lineTo(wx + winW / 2, wy + winH);
-          ctx.moveTo(wx, wy + winH / 2);
-          ctx.lineTo(wx + winW, wy + winH / 2);
+          ctx.arc(a.x * w, a.y * (fy - 28) + 8, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Soft glowing lunar halo + refined crescent moon
+        const mx = w - 46;
+        const my = 36;
+        const halo = ctx.createRadialGradient(mx, my, 6, mx, my, 44);
+        halo.addColorStop(0, 'rgba(254, 243, 199, 0.24)');
+        halo.addColorStop(0.5, 'rgba(199, 210, 254, 0.07)');
+        halo.addColorStop(1, 'rgba(199, 210, 254, 0)');
+        ctx.fillStyle = halo;
+        ctx.beginPath();
+        ctx.arc(mx, my, 44, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#fef3c7';
+        ctx.beginPath();
+        ctx.arc(mx, my, 12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#0f1220';
+        ctx.beginPath();
+        ctx.arc(mx + 5.5, my - 3.5, 10.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Occasional subtle shooting star
+        const meteorPhase = (this.timeSec * 0.18) % 1;
+        if (meteorPhase < 0.14) {
+          const p = meteorPhase / 0.14;
+          const sx = w * 0.2 + p * w * 0.32;
+          const sy = 18 + p * 34;
+          const mg = ctx.createLinearGradient(sx, sy, sx - 28, sy - 10);
+          mg.addColorStop(0, `rgba(255,255,255,${((1 - p) * 0.65).toFixed(2)})`);
+          mg.addColorStop(1, 'rgba(255,255,255,0)');
+          ctx.strokeStyle = mg;
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(sx - 28, sy - 10);
           ctx.stroke();
         }
 
-        // Tiny pixel potted plant on left corner of desk
-        if (w >= 230) {
-          const px0 = 22;
-          const py0 = fy - 2;
-          ctx.fillStyle = '#b45309';
-          ctx.fillRect(px0, py0 - 12, 16, 12);
-          ctx.fillStyle = '#d97706';
-          ctx.fillRect(px0 - 2, py0 - 15, 20, 4);
-          ctx.fillStyle = '#10b981';
-          ctx.fillRect(px0 + 4, py0 - 24, 4, 10);
-          ctx.fillRect(px0 + 9, py0 - 22, 4, 8);
-          ctx.fillStyle = '#34d399';
-          ctx.fillRect(px0 + 1, py0 - 21, 4, 6);
+        // Quiet distant horizon skyline silhouette
+        ctx.fillStyle = 'rgba(10, 12, 22, 0.55)';
+        ctx.fillRect(14, fy - 18, 22, 18);
+        ctx.fillRect(40, fy - 28, 18, 28);
+        ctx.fillRect(62, fy - 14, 26, 14);
+        ctx.fillRect(w - 64, fy - 22, 24, 22);
+        ctx.fillRect(w - 36, fy - 15, 20, 15);
+
+        // Stone terrace floor with faint lunar rim
+        const terrace = ctx.createLinearGradient(0, fy, 0, h);
+        terrace.addColorStop(0, '#181c2b');
+        terrace.addColorStop(1, '#10131e');
+        ctx.fillStyle = terrace;
+        ctx.fillRect(0, fy, w, h - fy);
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.14)';
+        ctx.fillRect(0, fy, w, 1);
+        return;
+      }
+
+      if (this.scene === 'garden') {
+        const sky = ctx.createLinearGradient(0, 0, 0, fy);
+        if (this.isDark) {
+          sky.addColorStop(0, '#161420');
+          sky.addColorStop(0.65, '#221b2c');
+          sky.addColorStop(1, '#2d2133');
+        } else {
+          sky.addColorStop(0, '#f3f6fc');
+          sky.addColorStop(0.6, '#fbf3f7');
+          sky.addColorStop(1, '#fce7f0');
+        }
+        ctx.fillStyle = sky;
+        ctx.fillRect(0, 0, w, fy);
+
+        // Soft distant hill silhouette
+        ctx.fillStyle = this.isDark ? 'rgba(244, 114, 182, 0.06)' : 'rgba(244, 114, 182, 0.11)';
+        ctx.beginPath();
+        ctx.moveTo(0, fy);
+        ctx.quadraticCurveTo(w * 0.28, fy - 34, w * 0.62, fy - 14);
+        ctx.quadraticCurveTo(w * 0.85, fy - 4, w, fy - 24);
+        ctx.lineTo(w, fy);
+        ctx.closePath();
+        ctx.fill();
+
+        // Gracefully tumbling oval sakura petals
+        for (const a of this.ambient.slice(0, 14)) {
+          const px = ((a.x * w + this.timeSec * 13 * a.s + Math.sin(this.timeSec * 1.4 + a.phase) * 8) % (w + 24)) - 12;
+          const py = ((a.y * fy + this.timeSec * 10 * a.s) % Math.max(40, fy));
+          const rot = a.tilt + this.timeSec * (0.9 + a.s * 0.4);
+          ctx.save();
+          ctx.translate(px, py);
+          ctx.rotate(rot);
+          ctx.fillStyle = this.isDark ? 'rgba(249, 168, 212, 0.42)' : 'rgba(244, 114, 182, 0.56)';
+          ctx.beginPath();
+          ctx.ellipse(0, 0, 3.2 * a.s * 0.75, 1.7 * a.s * 0.75, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
         }
 
-        // Wood desk surface
-        ctx.fillStyle = this.isDark ? '#272220' : '#f1e7d8';
+        // Layered meadow floor
+        const grass = ctx.createLinearGradient(0, fy, 0, h);
+        if (this.isDark) {
+          grass.addColorStop(0, '#162922');
+          grass.addColorStop(1, '#101e19');
+        } else {
+          grass.addColorStop(0, '#dcfce7');
+          grass.addColorStop(1, '#bbf7d0');
+        }
+        ctx.fillStyle = grass;
         ctx.fillRect(0, fy, w, h - fy);
-        ctx.fillStyle = this.isDark ? '#3f352e' : '#dfd0ba';
-        ctx.fillRect(0, fy, w, 3);
+        ctx.fillStyle = this.isDark ? 'rgba(52, 211, 153, 0.25)' : 'rgba(16, 185, 129, 0.35)';
+        ctx.fillRect(0, fy, w, 1.5);
+        return;
       }
+
+      // Cozy Minimalist Studio Desk ('desk')
+      const wall = ctx.createLinearGradient(0, 0, 0, fy);
+      if (this.isDark) {
+        wall.addColorStop(0, '#141519');
+        wall.addColorStop(1, '#1b1d23');
+      } else {
+        wall.addColorStop(0, '#f7f6f2');
+        wall.addColorStop(1, '#edeae2');
+      }
+      ctx.fillStyle = wall;
+      ctx.fillRect(0, 0, w, fy);
+
+      // Subtle architectural window + soft angled sunlight / moonlight shaft
+      if (h >= 170) {
+        const winW = 78;
+        const winH = 56;
+        const wx = w - winW - 20;
+        const wy = 18;
+
+        // Angled light beam across wall
+        const beam = ctx.createLinearGradient(wx + winW, wy, wx - 90, fy);
+        if (this.isDark) {
+          beam.addColorStop(0, 'rgba(186, 210, 255, 0.075)');
+          beam.addColorStop(1, 'rgba(186, 210, 255, 0)');
+        } else {
+          beam.addColorStop(0, 'rgba(255, 248, 225, 0.55)');
+          beam.addColorStop(1, 'rgba(255, 248, 225, 0)');
+        }
+        ctx.fillStyle = beam;
+        ctx.beginPath();
+        ctx.moveTo(wx, wy + winH);
+        ctx.lineTo(wx + winW, wy);
+        ctx.lineTo(wx + winW - 44, fy);
+        ctx.lineTo(wx - 76, fy);
+        ctx.closePath();
+        ctx.fill();
+
+        // Recessed window pane
+        const winGrad = ctx.createLinearGradient(wx, wy, wx, wy + winH);
+        if (this.isDark) {
+          winGrad.addColorStop(0, '#0f1320');
+          winGrad.addColorStop(1, '#1a2238');
+        } else {
+          winGrad.addColorStop(0, '#dbeafe');
+          winGrad.addColorStop(1, '#f0f7ff');
+        }
+        ctx.fillStyle = winGrad;
+        ctx.beginPath();
+        ctx.roundRect(wx, wy, winW, winH, 4);
+        ctx.fill();
+
+        if (this.isDark) {
+          ctx.fillStyle = 'rgba(254, 243, 199, 0.85)';
+          ctx.beginPath();
+          ctx.arc(wx + 54, wy + 18, 5, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
+          const drift = Math.sin(this.timeSec * 0.35) * 4;
+          ctx.beginPath();
+          ctx.roundRect(wx + 12 + drift, wy + 15, 26, 7, 3.5);
+          ctx.roundRect(wx + 38 - drift * 0.7, wy + 31, 22, 6, 3);
+          ctx.fill();
+        }
+
+        // Hairline mullion & frame
+        ctx.strokeStyle = this.isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.12)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(wx, wy, winW, winH, 4);
+        ctx.moveTo(wx + winW / 2, wy);
+        ctx.lineTo(wx + winW / 2, wy + winH);
+        ctx.moveTo(wx, wy + winH / 2);
+        ctx.lineTo(wx + winW, wy + winH / 2);
+        ctx.stroke();
+      }
+
+      // Warm walnut / natural oak desk surface
+      const wood = ctx.createLinearGradient(0, fy, 0, h);
+      if (this.isDark) {
+        wood.addColorStop(0, '#231f1d');
+        wood.addColorStop(1, '#171413');
+      } else {
+        wood.addColorStop(0, '#ece3d5');
+        wood.addColorStop(1, '#dfd2be');
+      }
+      ctx.fillStyle = wood;
+      ctx.fillRect(0, fy, w, h - fy);
+
+      // Specular bevel line along desk top
+      ctx.fillStyle = this.isDark ? 'rgba(255, 238, 215, 0.11)' : 'rgba(255, 255, 255, 0.72)';
+      ctx.fillRect(0, fy, w, 1.5);
+      ctx.fillStyle = this.isDark ? 'rgba(0, 0, 0, 0.35)' : 'rgba(120, 90, 50, 0.12)';
+      ctx.fillRect(0, fy + 1.5, w, 1);
     }
 
-    #drawShadow(ctx, x, y, rx) {
+    // -----------------------------------------------------------------------
+    // Soft Radial Contact Shadow
+    // -----------------------------------------------------------------------
+    #drawShadow(ctx, x, y, rx, alphaScale = 1) {
       ctx.save();
-      ctx.fillStyle = this.isDark ? 'rgba(0, 0, 0, 0.36)' : 'rgba(15, 23, 42, 0.14)';
+      const ry = Math.max(4, rx * 0.24);
+      ctx.translate(x, y + 2);
+      ctx.scale(1, ry / rx);
+      const grad = ctx.createRadialGradient(0, 0, rx * 0.08, 0, 0, rx);
+      const peak = (this.isDark ? 0.36 : 0.16) * alphaScale;
+      grad.addColorStop(0, `rgba(0, 0, 0, ${peak.toFixed(3)})`);
+      grad.addColorStop(0.55, `rgba(0, 0, 0, ${(peak * 0.42).toFixed(3)})`);
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.ellipse(x, y + 2, rx, Math.max(4, rx * 0.24), 0, 0, Math.PI * 2);
+      ctx.arc(0, 0, rx, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
 
+    // -----------------------------------------------------------------------
+    // Codex-Style Animated Speech Bubble with Pointer Tail
+    // -----------------------------------------------------------------------
     #drawBubble(ctx, x, y, text) {
       if (!text) return;
-      ctx.save();
-      ctx.font = '500 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-      const clipped = text.length > 36 ? text.slice(0, 35) + '…' : text;
-      const tw = ctx.measureText(clipped).width;
-      const bw = Math.min(this.width - 16, tw + 18);
-      const bh = 23;
-      const bx = Math.max(8, Math.min(this.width - bw - 8, x - bw / 2));
-      const by = Math.max(8, y - bh - 10);
+      if (this.main.lastBubbleKey !== text) {
+        this.main.lastBubbleKey = text;
+        this.main.bubbleStartSec = this.timeSec;
+      }
+      const age = Math.max(0, this.timeSec - this.main.bubbleStartSec);
+      const enter = Math.min(1, age / 0.18);
+      const ease = 1 - Math.pow(1 - enter, 3);
+      const scale = 0.92 + 0.08 * ease;
+      const liftY = (1 - ease) * 4;
 
-      ctx.fillStyle = this.isDark ? 'rgba(30, 34, 48, 0.94)' : 'rgba(255, 255, 255, 0.96)';
-      ctx.strokeStyle = this.isDark ? 'rgba(148, 163, 184, 0.3)' : 'rgba(15, 23, 42, 0.14)';
+      ctx.save();
+      ctx.font = '500 11.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
+      const clipped = text.length > 34 ? text.slice(0, 33) + '…' : text;
+      const tw = ctx.measureText(clipped).width;
+      const padX = 10;
+      const bw = Math.min(this.width - 18, tw + padX * 2);
+      const bh = 25;
+      const bx = Math.max(9, Math.min(this.width - bw - 9, x - bw / 2));
+      const by = Math.max(9, y - bh - 12);
+      const tailX = Math.max(bx + 12, Math.min(bx + bw - 12, x));
+
+      const cx = bx + bw / 2;
+      const cy = by + bh / 2;
+      ctx.globalAlpha = ease;
+      ctx.translate(cx, cy + liftY);
+      ctx.scale(scale, scale);
+      ctx.translate(-cx, -cy);
+
+      // Soft macOS drop shadow
+      ctx.shadowColor = this.isDark ? 'rgba(0, 0, 0, 0.36)' : 'rgba(0, 0, 0, 0.12)';
+      ctx.shadowBlur = 12;
+      ctx.shadowOffsetY = 4;
+
+      ctx.fillStyle = this.isDark ? 'rgba(24, 24, 27, 0.92)' : 'rgba(255, 255, 255, 0.96)';
+      ctx.strokeStyle = this.isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.09)';
       ctx.lineWidth = 1;
+
+      // Pill body + smooth triangular pointer tail
+      const r = 10;
       ctx.beginPath();
-      ctx.roundRect(bx, by, bw, bh, 9);
+      ctx.moveTo(bx + r, by);
+      ctx.lineTo(bx + bw - r, by);
+      ctx.quadraticCurveTo(bx + bw, by, bx + bw, by + r);
+      ctx.lineTo(bx + bw, by + bh - r);
+      ctx.quadraticCurveTo(bx + bw, by + bh, bx + bw - r, by + bh);
+      ctx.lineTo(tailX + 4.5, by + bh);
+      ctx.lineTo(tailX, by + bh + 4.5);
+      ctx.lineTo(tailX - 4.5, by + bh);
+      ctx.lineTo(bx + r, by + bh);
+      ctx.quadraticCurveTo(bx, by + bh, bx, by + bh - r);
+      ctx.lineTo(bx, by + r);
+      ctx.quadraticCurveTo(bx, by, bx + r, by);
+      ctx.closePath();
       ctx.fill();
+
+      ctx.shadowColor = 'transparent';
       ctx.stroke();
 
-      ctx.fillStyle = this.isDark ? '#f1f5f9' : '#0f172a';
+      ctx.fillStyle = this.isDark ? '#f4f4f6' : '#17171a';
       ctx.textBaseline = 'middle';
-      ctx.fillText(clipped, bx + 9, by + bh / 2);
+      ctx.fillText(clipped, bx + padX, by + bh / 2 + 0.5);
       ctx.restore();
     }
 
+    // -----------------------------------------------------------------------
+    // Subagent / Swarm Companion Actor + Refined Floating Glass Nameplate
+    // -----------------------------------------------------------------------
     #renderCompanion(ctx, c) {
       const cy = this.floorY() + (c.yOff ?? -16);
       const scale = c.scale ?? 0.56;
@@ -723,7 +1031,18 @@
         ? (c.facing >= 0 ? 'walk-right' : 'walk-left')
         : c.mood;
 
-      this.#drawShadow(ctx, c.x, cy, Math.round(24 * scale));
+      // Subtle luminous ground ring on hover
+      if (isHover) {
+        ctx.save();
+        ctx.strokeStyle = this.isDark ? 'rgba(255, 255, 255, 0.35)' : 'rgba(23, 23, 26, 0.25)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.ellipse(c.x, cy + 2, Math.round(28 * scale), Math.max(5, Math.round(7 * scale)), 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      this.#drawShadow(ctx, c.x, cy, Math.round(26 * scale));
       drawProceduralPet(ctx, {
         species,
         x: c.x,
@@ -734,43 +1053,55 @@
         timeSec: this.timeSec + c.x * 0.01,
       });
 
-      // Role nameplate pill below companion (clickable!)
+      // Refined macOS micro-pill nameplate
       ctx.save();
-      const compact = this.width < 310;
-      ctx.font = compact ? '600 9px -apple-system, BlinkMacSystemFont, sans-serif' : '600 10px -apple-system, BlinkMacSystemFont, sans-serif';
-      const maxLen = compact ? 7 : 11;
+      const compact = this.width < 355 || this.overlayMode;
+      ctx.font = compact
+        ? '500 9.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif'
+        : '500 10.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
+      const maxLen = compact ? 10 : 12;
       const label = c.role.length > maxLen ? c.role.slice(0, maxLen - 1) + '…' : c.role;
       const lw = ctx.measureText(label).width;
-      const pw = lw + (compact ? 14 : 17);
-      const ph = compact ? 14 : 16;
+      const pw = lw + (compact ? 16 : 19);
+      const ph = compact ? 16 : 18;
       const px = Math.max(4, Math.min(this.width - pw - 4, c.x - pw / 2));
-      const py = cy + 4;
+      const py = cy + 8;
       c._pillW = pw;
 
-      ctx.fillStyle = isHover
-        ? 'rgba(59, 130, 246, 0.92)'
-        : (this.isDark ? 'rgba(15, 23, 42, 0.82)' : 'rgba(255, 255, 255, 0.9)');
-      ctx.strokeStyle = isHover ? '#60a5fa' : (this.isDark ? 'rgba(148,163,184,0.28)' : 'rgba(15,23,42,0.14)');
+      ctx.shadowColor = this.isDark ? 'rgba(0, 0, 0, 0.32)' : 'rgba(0, 0, 0, 0.10)';
+      ctx.shadowBlur = 8;
+      ctx.shadowOffsetY = 2;
+
+      if (isHover) {
+        ctx.fillStyle = this.isDark ? '#f4f4f6' : '#17171a';
+        ctx.strokeStyle = 'transparent';
+      } else {
+        ctx.fillStyle = this.isDark ? 'rgba(22, 22, 25, 0.84)' : 'rgba(255, 255, 255, 0.90)';
+        ctx.strokeStyle = this.isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(0, 0, 0, 0.085)';
+      }
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.roundRect(px, py, pw, ph, 8);
+      ctx.roundRect(px, py, pw, ph, 999);
       ctx.fill();
-      ctx.stroke();
+      ctx.shadowColor = 'transparent';
+      if (!isHover) ctx.stroke();
 
       // Status dot
-      ctx.fillStyle = MOOD_DOT_COLORS[c.mood] || '#64748b';
+      ctx.fillStyle = MOOD_DOT_COLORS[c.mood] || '#71717a';
       ctx.beginPath();
-      ctx.arc(px + (compact ? 5.5 : 7), py + ph / 2, compact ? 2.5 : 3, 0, Math.PI * 2);
+      ctx.arc(px + (compact ? 6.5 : 8), py + ph / 2, compact ? 2.4 : 2.7, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = isHover ? '#ffffff' : (this.isDark ? '#e2e8f0' : '#1e293b');
+      ctx.fillStyle = isHover
+        ? (this.isDark ? '#111113' : '#ffffff')
+        : (this.isDark ? '#f4f4f6' : '#17171a');
       ctx.textBaseline = 'middle';
-      ctx.fillText(label, px + (compact ? 10.5 : 13), py + ph / 2 + 0.5);
+      ctx.fillText(label, px + (compact ? 11.5 : 14), py + ph / 2 + 0.5);
       ctx.restore();
     }
 
     #renderMainPet(ctx) {
-      const fy = this.floorY() + 6;
+      const fy = this.mainFootY();
       const baseMood = this.effectiveMainMood();
       const animState = Math.abs(this.main.vx) > 6
         ? (this.main.vx > 0 ? 'walk-right' : 'walk-left')
@@ -778,8 +1109,8 @@
 
       const petMeta = this.petsById.get(this.main.petId);
       const scale = this.mainScale();
-      const shadowRx = petMeta?.kind === 'spritesheet' ? Math.round(44 * scale) : Math.round(24 * scale);
-      this.#drawShadow(ctx, this.main.x, fy, Math.max(18, shadowRx));
+      const shadowRx = petMeta?.kind === 'spritesheet' ? Math.round(46 * scale) : Math.round(26 * scale);
+      this.#drawShadow(ctx, this.main.x, fy, Math.max(20, shadowRx));
 
       let topY = fy - 76;
 
@@ -803,9 +1134,9 @@
           timeSec: this.timeSec,
           gazeAngle,
         });
-        topY = fy - 208 * scale;
+        const topTrim = sheet?.contentTopFrac ?? 0.13;
+        topY = fy - 208 * scale * (1 - topTrim);
         if (!drawn) {
-          // Graceful fallback while loading spritesheet
           drawProceduralPet(ctx, {
             species: 'cat',
             x: this.main.x,
@@ -829,15 +1160,17 @@
         topY = fy - 68 * scale;
       }
 
-      // Speech bubble (transient reaction bubble takes precedence over live activity)
+      // Speech bubble (skip redundant live activity bubble when Codex banner is visible above pet)
       let bubble = '';
       if (this.main.bubbleText && this.timeSec < this.main.bubbleUntil) {
         bubble = this.main.bubbleText;
-      } else if (this.main.activity && baseMood !== 'idle') {
+      } else if (!this.suppressActivityBubble && this.main.activity && baseMood !== 'idle') {
         bubble = this.main.activity;
       }
       if (bubble) {
         this.#drawBubble(ctx, this.main.x, topY, bubble);
+      } else {
+        this.main.lastBubbleKey = '';
       }
     }
 
@@ -853,16 +1186,20 @@
       }
 
       // Render subagent / swarm companion pets in depth-sorted background row
-      const visComps = [...this.#visibleCompanions()].sort((a, b) => (a.yOff ?? -16) - (b.yOff ?? -16));
+      const visComps = [...this.#visibleCompanions()].sort((a, b) => (a.yOff ?? 8) - (b.yOff ?? 8));
       for (const c of visComps) {
         this.#renderCompanion(ctx, c);
       }
 
-      // Render treats
-      ctx.font = '18px sans-serif';
+      // Render bouncing treats with dynamic ground shadows
+      const fy = this.mainFootY();
+      ctx.font = '17px sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       for (const tr of this.treats) {
+        const heightAboveFloor = Math.max(0, (fy - 6) - tr.y);
+        const shadowScale = Math.max(0.35, 1 - heightAboveFloor / 180);
+        this.#drawShadow(ctx, tr.x, fy, 11 * shadowScale, shadowScale * 0.85);
         ctx.fillText(tr.icon, tr.x, tr.y);
       }
       ctx.textAlign = 'left';
@@ -870,14 +1207,28 @@
       // Render main pet in foreground
       this.#renderMainPet(ctx);
 
-      // Render particles
+      // Render delicate vector sparkles & translucent hearts along outer halo
       ctx.save();
-      ctx.font = '14px sans-serif';
-      ctx.textAlign = 'center';
       for (const p of this.particles) {
-        const alpha = Math.max(0, 1 - p.life / p.maxLife);
+        const prog = p.life / p.maxLife;
+        const alpha = Math.max(0, (1 - prog * prog) * 0.72);
         ctx.globalAlpha = alpha;
-        ctx.fillText(p.text, p.x, p.y);
+        if (p.kind === 'heart') {
+          ctx.font = '600 11px -apple-system, BlinkMacSystemFont, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = '#f472b6';
+          ctx.fillText('♡', p.x, p.y);
+        } else {
+          const r = (p.size || 3.8) * (1 - prog * 0.3);
+          ctx.fillStyle = this.isDark ? '#fde68a' : '#f59e0b';
+          ctx.beginPath();
+          ctx.moveTo(p.x, p.y - r);
+          ctx.quadraticCurveTo(p.x, p.y, p.x + r, p.y);
+          ctx.quadraticCurveTo(p.x, p.y, p.x, p.y + r);
+          ctx.quadraticCurveTo(p.x, p.y, p.x - r, p.y);
+          ctx.quadraticCurveTo(p.x, p.y, p.x, p.y - r);
+          ctx.fill();
+        }
       }
       ctx.restore();
 

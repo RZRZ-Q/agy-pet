@@ -123,20 +123,25 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 
     private func targetPanelSize() -> NSSize {
         if expanded {
-            let h: CGFloat = prefs.size == "large" ? 595 : 565
+            let h: CGFloat
+            switch prefs.size {
+            case "small": h = 516
+            case "large": h = 586
+            default:      h = 548
+            }
             return NSSize(width: 348, height: h)
         }
         let baseW: CGFloat
         let baseH: CGFloat
         switch prefs.size {
         case "small":
-            baseW = 210; baseH = 252
+            baseW = 286; baseH = 274
         case "large":
-            baseW = 280; baseH = 318
+            baseW = 348; baseH = 346
         default:
-            baseW = 240; baseH = 284
+            baseW = 316; baseH = 306
         }
-        let extraW: CGFloat = (showSubagents && hasCompanions) ? 108 : 0
+        let extraW: CGFloat = (showSubagents && hasCompanions) ? 72 : 0
         return NSSize(width: baseW + extraW, height: baseH)
     }
 
@@ -524,8 +529,19 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     }
 
     // -----------------------------------------------------------------------
-    // Native Right-Click Context Menu
+    // Native Right-Click Context Menu (macOS SF Symbols)
     // -----------------------------------------------------------------------
+    private func sfIcon(_ symbolName: String) -> NSImage? {
+        if #available(macOS 11.0, *) {
+            let cfg = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+            let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+                .withSymbolConfiguration(cfg)
+            img?.isTemplate = true
+            return img
+        }
+        return nil
+    }
+
     func petWebViewRequestContextMenu(with event: NSEvent) {
         menuOpen = true
         panel.ignoresMouseEvents = false
@@ -534,29 +550,33 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         menu.autoenablesItems = false
 
         let popItem = NSMenuItem(
-            title: expanded ? t("📋 收起会话列表", "📋 Hide Sessions") : t("📋 展开会话与快速回复", "📋 Active Sessions & Reply"),
+            title: expanded ? t("收起会话横幅", "Collapse Banners") : t("展开会话横幅与快捷回复", "Expand Session Banners"),
             action: #selector(menuTogglePopover),
             keyEquivalent: ""
         )
         popItem.target = self
+        popItem.image = sfIcon("bubble.left.and.bubble.right")
         menu.addItem(popItem)
 
         menu.addItem(.separator())
 
-        let patItem = NSMenuItem(title: t("✨ 摸摸", "✨ Pat"), action: #selector(menuPat), keyEquivalent: "")
+        let patItem = NSMenuItem(title: t("摸摸", "Pat"), action: #selector(menuPat), keyEquivalent: "")
         patItem.target = self
+        patItem.image = sfIcon("heart")
         menu.addItem(patItem)
 
-        let feedItem = NSMenuItem(title: t("🍙 投喂零食", "🍙 Drop Treat"), action: #selector(menuFeed), keyEquivalent: "")
+        let feedItem = NSMenuItem(title: t("投喂零食", "Drop Treat"), action: #selector(menuFeed), keyEquivalent: "")
         feedItem.target = self
+        feedItem.image = sfIcon("cup.and.saucer")
         menu.addItem(feedItem)
 
         menu.addItem(.separator())
 
-        let petMenuItem = NSMenuItem(title: t("🐾 切换宠物", "🐾 Switch Pet"), action: nil, keyEquivalent: "")
+        let petMenuItem = NSMenuItem(title: t("切换伙伴", "Switch Companion"), action: nil, keyEquivalent: "")
+        petMenuItem.image = sfIcon("pawprint")
         let petSub = NSMenu()
         for p in pets {
-            let tag = p.source == "codex" ? " [Codex]" : (p.source == "hatched" ? t(" [已孵化]", " [Hatched]") : "")
+            let tag = p.source == "codex" ? " · Codex" : (p.source == "hatched" ? t(" · 已孵化", " · Hatched") : "")
             let mi = NSMenuItem(title: "\(p.name)\(tag)", action: #selector(menuSelectPet(_:)), keyEquivalent: "")
             mi.target = self
             mi.representedObject = p.id
@@ -566,12 +586,13 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         petMenuItem.submenu = petSub
         menu.addItem(petMenuItem)
 
-        let sizeMenuItem = NSMenuItem(title: t("📏 宠物大小", "📏 Pet Size"), action: nil, keyEquivalent: "")
+        let sizeMenuItem = NSMenuItem(title: t("尺寸", "Size"), action: nil, keyEquivalent: "")
+        sizeMenuItem.image = sfIcon("arrow.up.left.and.arrow.down.right")
         let sizeSub = NSMenu()
         for (key, zhLbl, enLbl) in [
             ("small", "小巧 (112px)", "Small"),
             ("medium", "标准 (146px)", "Medium"),
-            ("large", "大号 (186px)", "Large"),
+            ("large", "大号 (184px)", "Large"),
         ] {
             let mi = NSMenuItem(title: t(zhLbl, enLbl), action: #selector(menuSetSize(_:)), keyEquivalent: "")
             mi.target = self
@@ -582,38 +603,41 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         sizeMenuItem.submenu = sizeSub
         menu.addItem(sizeMenuItem)
 
-        let modeMenuItem = NSMenuItem(title: t("🧲 贴窗模式", "🧲 Window Mode"), action: nil, keyEquivalent: "")
+        let modeMenuItem = NSMenuItem(title: t("窗口贴附", "Window Mode"), action: nil, keyEquivalent: "")
+        modeMenuItem.image = sfIcon("macwindow")
         let modeSub = NSMenu()
 
-        let attachItem = NSMenuItem(title: t("贴附 Antigravity 窗口（推荐）", "Attach to Antigravity Window"), action: #selector(menuSetAttach(_:)), keyEquivalent: "")
+        let attachItem = NSMenuItem(title: t("贴附 Antigravity 窗口", "Attach to Antigravity Window"), action: #selector(menuSetAttach(_:)), keyEquivalent: "")
         attachItem.target = self
         attachItem.representedObject = "antigravity"
         attachItem.state = (prefs.attachMode == "antigravity") ? .on : .off
         modeSub.addItem(attachItem)
 
-        let deskItem = NSMenuItem(title: t("全桌面常驻（始终置顶）", "Always On Top (Desktop)"), action: #selector(menuSetAttach(_:)), keyEquivalent: "")
+        let deskItem = NSMenuItem(title: t("全桌面常驻置顶", "Always On Top (Desktop)"), action: #selector(menuSetAttach(_:)), keyEquivalent: "")
         deskItem.target = self
         deskItem.representedObject = "desktop"
         deskItem.state = (prefs.attachMode == "desktop") ? .on : .off
         modeSub.addItem(deskItem)
 
         modeSub.addItem(.separator())
-        let resetItem = NSMenuItem(title: t("回到 Antigravity 右下角", "Snap to Antigravity Bottom-Right"), action: #selector(menuResetPosition), keyEquivalent: "")
+        let resetItem = NSMenuItem(title: t("复位至窗口右下角", "Reset to Bottom-Right"), action: #selector(menuResetPosition), keyEquivalent: "")
         resetItem.target = self
         modeSub.addItem(resetItem)
 
         modeMenuItem.submenu = modeSub
         menu.addItem(modeMenuItem)
 
-        let subItem = NSMenuItem(title: t("👥 显示子 Agent / Swarm 伴宠", "👥 Show Subagent / Swarm Pets"), action: #selector(menuToggleSubagents), keyEquivalent: "")
+        let subItem = NSMenuItem(title: t("显示子 Agent 伴宠", "Show Subagent Companions"), action: #selector(menuToggleSubagents), keyEquivalent: "")
         subItem.target = self
+        subItem.image = sfIcon("person.2")
         subItem.state = showSubagents ? .on : .off
         menu.addItem(subItem)
 
         menu.addItem(.separator())
 
-        let closeItem = NSMenuItem(title: t("✕ 关闭悬浮宠", "✕ Close Floating Pet"), action: #selector(menuQuit), keyEquivalent: "")
+        let closeItem = NSMenuItem(title: t("关闭悬浮宠", "Hide Floating Pet"), action: #selector(menuQuit), keyEquivalent: "")
         closeItem.target = self
+        closeItem.image = sfIcon("xmark.circle")
         menu.addItem(closeItem)
 
         NSMenu.popUpContextMenu(menu, with: event, for: webView)

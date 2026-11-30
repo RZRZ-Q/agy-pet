@@ -39,9 +39,10 @@
   };
 
   class CodexSpriteSheet {
-    constructor(petMeta, resolvedUrl) {
+    constructor(petMeta, resolvedUrl, onLoad) {
       this.meta = petMeta;
       this.url = resolvedUrl;
+      this.onLoad = onLoad || null;
       this.img = new Image();
       this.loaded = false;
       this.error = false;
@@ -51,10 +52,12 @@
       this.cellH = 208;
       this.rowFrames = [...CODEX_DEFAULT_FRAMES];
       this.hasGazeRows = false;
+      this.contentTopFrac = 0.12;
 
       this.img.onload = () => {
         this.loaded = true;
         this.#analyzeGrid();
+        try { this.onLoad?.(this); } catch {}
       };
       this.img.onerror = () => {
         this.error = true;
@@ -116,6 +119,26 @@
             }
             if (opaquePixels >= 3) {
               validCols = c + 1;
+            }
+            // Measure actual non-transparent top padding on idle frame (0, 0)
+            if (r === 0 && c === 0) {
+              let firstRow = probeH;
+              for (let py = 0; py < probeH; py++) {
+                let rowHit = false;
+                for (let px = 0; px < probeW; px++) {
+                  if (data[(py * probeW + px) * 4 + 3] > 28) {
+                    rowHit = true;
+                    break;
+                  }
+                }
+                if (rowHit) {
+                  firstRow = py;
+                  break;
+                }
+              }
+              if (firstRow < probeH) {
+                this.contentTopFrac = Math.min(0.28, Math.max(0.02, firstRow / probeH));
+              }
             }
           }
           counts.push(validCols || CODEX_DEFAULT_FRAMES[r] || 1);
@@ -205,84 +228,100 @@
   }
 
   function drawStateProps(ctx, x, y, size, state, t) {
+    const s = Math.max(0.45, size / 64);
     if (state === 'working') {
-      // Glowing mini pixel laptop in front of pet
-      const lx = x - size * 0.56;
+      // Scaled glowing mini pixel laptop in front of pet
+      const lw = Math.round(20 * s);
+      const lh = Math.round(13 * s);
+      const lx = x - size * 0.62;
       const ly = y - size * 0.28;
       ctx.save();
-      ctx.fillStyle = '#334155';
-      ctx.fillRect(lx, ly, 22, 14);
+      ctx.fillStyle = '#27272a';
+      ctx.fillRect(lx, ly, lw, lh);
       ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(lx + 2, ly + 2, 18, 9);
-      // Blinking code lines on laptop screen
+      ctx.fillRect(lx + 1.5 * s, ly + 1.5 * s, lw - 3 * s, lh - 4 * s);
       ctx.fillStyle = '#e0f2fe';
-      const w1 = 6 + ((Math.floor(t * 6) * 3) % 9);
-      ctx.fillRect(lx + 4, ly + 4, w1, 2);
-      ctx.fillRect(lx + 4, ly + 7, 12, 2);
-      ctx.fillStyle = '#64748b';
-      ctx.fillRect(lx - 2, ly + 13, 26, 3);
-      // Floating </> spark
-      const sparkY = ly - 6 - ((t * 18) % 14);
-      ctx.font = 'bold 10px ui-monospace, monospace';
-      ctx.fillStyle = `rgba(59, 130, 246, ${(1 - ((t * 18) % 14) / 14).toFixed(2)})`;
-      ctx.fillText('</>', lx + 3, sparkY);
+      const w1 = (5 + ((Math.floor(t * 6) * 3) % 8)) * s;
+      ctx.fillRect(lx + 3.5 * s, ly + 3.5 * s, w1, Math.max(1.2, 1.8 * s));
+      ctx.fillRect(lx + 3.5 * s, ly + 6.5 * s, 10 * s, Math.max(1.2, 1.8 * s));
+      ctx.fillStyle = '#52525b';
+      ctx.fillRect(lx - 2 * s, ly + lh - 1, lw + 4 * s, Math.max(2, 2.5 * s));
+      if (s >= 0.72) {
+        const sparkY = ly - 5 - ((t * 16) % 12);
+        ctx.font = `600 ${Math.round(9.5 * s)}px ui-monospace, monospace`;
+        ctx.fillStyle = `rgba(96, 165, 250, ${(1 - ((t * 16) % 12) / 12).toFixed(2)})`;
+        ctx.fillText('</>', lx + 2, sparkY);
+      }
       ctx.restore();
     } else if (state === 'review') {
-      // Bobbing magnifying glass
-      const mx = x + size * 0.38 + Math.sin(t * 4) * 4;
-      const my = y - size * 0.52 + Math.cos(t * 3) * 3;
+      // Scaled magnifying glass cleanly offset outside face
+      const mx = x + size * 0.56 + Math.sin(t * 4) * 2.5 * s;
+      const my = y - size * 0.46 + Math.cos(t * 3) * 2 * s;
+      const rad = 6 * s;
       ctx.save();
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = '#60a5fa';
+      ctx.lineWidth = Math.max(1.5, 2.2 * s);
       ctx.beginPath();
-      ctx.arc(mx, my, 7, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
+      ctx.arc(mx, my, rad, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(96, 165, 250, 0.2)';
       ctx.fill();
       ctx.stroke();
-      ctx.strokeStyle = '#64748b';
+      ctx.strokeStyle = '#71717a';
       ctx.beginPath();
-      ctx.moveTo(mx + 5, my + 5);
-      ctx.lineTo(mx + 11, my + 11);
+      ctx.moveTo(mx + rad * 0.72, my + rad * 0.72);
+      ctx.lineTo(mx + rad * 1.55, my + rad * 1.55);
       ctx.stroke();
       ctx.restore();
     } else if (state === 'waiting') {
-      // Animated thinking dots
+      // Skip redundant pill on tiny subagent companions (nameplate already shows amber dot)
+      if (s < 0.72) return;
       ctx.save();
-      const bx = x + size * 0.35;
-      const by = y - size * 0.96;
-      ctx.fillStyle = 'rgba(148, 163, 184, 0.22)';
+      const bx = x + size * 0.36;
+      const by = y - size * 0.94;
+      const bw = 28 * s;
+      const bh = 15 * s;
+      ctx.fillStyle = 'rgba(24, 24, 27, 0.82)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+      ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.roundRect(bx - 4, by - 12, 30, 16, 8);
+      ctx.roundRect(bx - 4 * s, by - bh + 2, bw, bh, 999);
       ctx.fill();
+      ctx.stroke();
       for (let i = 0; i < 3; i++) {
-        const bounce = Math.sin(t * 6 - i * 1.1) > 0.3 ? -2 : 0;
-        ctx.fillStyle = '#94a3b8';
+        const bounce = Math.sin(t * 6 - i * 1.1) > 0.3 ? -1.8 * s : 0;
+        ctx.fillStyle = '#fbbf24';
         ctx.beginPath();
-        ctx.arc(bx + 4 + i * 7, by - 4 + bounce, 2, 0, Math.PI * 2);
+        ctx.arc(bx + (3.5 + i * 6.5) * s, by - bh * 0.5 + 2 + bounce, 1.8 * s, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
     } else if (state === 'failed') {
-      // Sweat drop + warning spark
       ctx.save();
-      const sy = y - size * 0.85 + ((t * 22) % 10);
-      ctx.fillStyle = '#38bdf8';
+      const sy = y - size * 0.84 + ((t * 20) % 9) * s;
+      ctx.fillStyle = '#60a5fa';
       ctx.beginPath();
-      ctx.arc(x + size * 0.36, sy, 3.2, 0, Math.PI * 2);
+      ctx.arc(x + size * 0.42, sy, 2.8 * s, 0, Math.PI * 2);
       ctx.fill();
-      ctx.font = 'bold 13px ui-monospace, monospace';
-      ctx.fillStyle = '#ef4444';
-      ctx.fillText('!', x - size * 0.42, y - size * 0.88 + Math.sin(t * 16) * 2);
+      ctx.font = `700 ${Math.round(12 * s)}px -apple-system, sans-serif`;
+      ctx.fillStyle = '#f87171';
+      ctx.fillText('!', x - size * 0.48, y - size * 0.86 + Math.sin(t * 16) * 2 * s);
       ctx.restore();
     } else if (state === 'sleeping') {
       drawZzzParticles(ctx, x + size * 0.26, y - size * 0.85, t);
     } else if (state === 'jumping') {
-      // Celebration sparkles
       ctx.save();
-      ctx.font = '12px sans-serif';
-      const off = Math.sin(t * 10) * 4;
-      ctx.fillText('✨', x - size * 0.52, y - size * 0.95 + off);
-      ctx.fillText('✨', x + size * 0.34, y - size * 0.9 - off);
+      const off = Math.sin(t * 10) * 3.5 * s;
+      ctx.fillStyle = 'rgba(251, 191, 36, 0.88)';
+      for (const [dx, dy] of [[-size * 0.54, -size * 0.92 + off], [size * 0.44, -size * 0.88 - off]]) {
+        const r = 3.5 * s;
+        ctx.beginPath();
+        ctx.moveTo(x + dx, y + dy - r);
+        ctx.quadraticCurveTo(x + dx, y + dy, x + dx + r, y + dy);
+        ctx.quadraticCurveTo(x + dx, y + dy, x + dx, y + dy + r);
+        ctx.quadraticCurveTo(x + dx, y + dy, x + dx - r, y + dy);
+        ctx.quadraticCurveTo(x + dx, y + dy, x + dx, y + dy - r);
+        ctx.fill();
+      }
       ctx.restore();
     }
   }

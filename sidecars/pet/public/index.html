@@ -6,45 +6,65 @@
   <title>Antigravity Pet</title>
   <script src="/preload.js"></script>
   <link rel="stylesheet" href="/styles.css">
-  <script>if(new URLSearchParams(location.search).get('overlay')==='1')document.documentElement.classList.add('overlay-mode');</script>
+  <script>
+    (function () {
+      var sp = new URLSearchParams(location.search);
+      if (sp.get('overlay') === '1') {
+        document.documentElement.classList.add('overlay-mode');
+        document.documentElement.dataset.overlaySize = sp.get('size') || 'medium';
+      }
+    })();
+  </script>
 </head>
 <body>
   <div id="app" class="app">
-    <!-- Compact Top Bar -->
+    <!-- Minimal Native Top Bar (Sidecar mode) -->
     <header class="topbar">
       <div class="topbar-left">
         <span id="pet-name" class="pet-name">Pet</span>
-        <span id="pet-level" class="lvl-pill">Lv.1</span>
         <span id="mood-pill" class="mood-pill idle">
           <span class="mood-dot"></span>
           <span id="mood-label">Idle</span>
         </span>
       </div>
       <div class="topbar-right">
-        <button id="btn-feed" class="tb-btn" type="button" data-i18n-title="feedTitle">
-          <span>🍙</span><span class="btn-lbl" data-i18n="feedBtn">Feed</span>
-        </button>
-        <button id="btn-pat" class="tb-btn" type="button" data-i18n-title="patTitle">
-          <span>✨</span><span class="btn-lbl" data-i18n="patBtn">Pat</span>
-        </button>
-        <button id="btn-scene" class="tb-icon-btn" type="button" data-i18n-title="sceneTitle" aria-label="Switch scene">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="13.5" cy="6.5" r="0.5" fill="currentColor"></circle>
-            <circle cx="17.5" cy="10.5" r="0.5" fill="currentColor"></circle>
-            <circle cx="8.5" cy="7.5" r="0.5" fill="currentColor"></circle>
-            <circle cx="6.5" cy="12.5" r="0.5" fill="currentColor"></circle>
-            <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.9 0 1.6-.7 1.6-1.6 0-.4-.2-.8-.4-1.1-.3-.3-.4-.7-.4-1.1 0-.9.7-1.6 1.6-1.6H16c3.3 0 6-2.7 6-6 0-4.9-4.5-8.6-10-8.6z"></path>
+        <button id="btn-feed" class="tb-icon-btn" type="button" data-i18n-title="feedTitle" aria-label="Drop treat">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M17 8h1a4 4 0 1 1 0 8h-1"></path>
+            <path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"></path>
+            <line x1="6" y1="2" x2="6" y2="4"></line>
+            <line x1="10" y1="2" x2="10" y2="4"></line>
+            <line x1="14" y1="2" x2="14" y2="4"></line>
           </svg>
         </button>
-        <button id="btn-overlay" class="tb-btn hidden" type="button" data-i18n-title="overlayTitle" aria-label="Floating Overlay">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="3" y="3" width="18" height="18" rx="3" stroke-opacity="0.5"></rect>
-            <rect x="11" y="11" width="9" height="9" rx="2" fill="currentColor" fill-opacity="0.25"></rect>
+        <button id="btn-pat" class="tb-icon-btn" type="button" data-i18n-title="patTitle" aria-label="Pat pet">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"></path>
+          </svg>
+        </button>
+        <button id="btn-scene" class="tb-icon-btn" type="button" data-i18n-title="sceneTitle" aria-label="Switch scene">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2"></path>
+            <path d="M12 20v2"></path>
+            <path d="m4.93 4.93 1.41 1.41"></path>
+            <path d="m17.66 17.66 1.41 1.41"></path>
+            <path d="M2 12h2"></path>
+            <path d="M20 12h2"></path>
+            <path d="m6.34 17.66-1.41 1.41"></path>
+            <path d="m19.07 4.93-1.41 1.41"></path>
+          </svg>
+        </button>
+        <span class="tb-sep" aria-hidden="true"></span>
+        <button id="btn-overlay" class="tb-float-btn hidden" type="button" data-i18n-title="overlayTitle" aria-label="Floating Overlay">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="3.5" stroke-opacity="0.5"></rect>
+            <rect x="11.5" y="11.5" width="7.5" height="7.5" rx="1.8" fill="currentColor" fill-opacity="0.22"></rect>
           </svg>
           <span class="btn-lbl" data-i18n="overlayBtn">Float</span>
         </button>
-        <button id="btn-wardrobe" class="tb-icon-btn" type="button" data-i18n-title="wardrobeTitle" aria-label="Pet Wardrobe">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <button id="btn-wardrobe" class="tb-icon-btn" type="button" data-i18n-title="wardrobeTitle" aria-label="Appearance & Companions">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <line x1="4" y1="6" x2="20" y2="6"></line>
             <circle cx="9" cy="6" r="2" fill="var(--surface)"></circle>
             <line x1="4" y1="12" x2="20" y2="12"></line>
@@ -56,28 +76,22 @@
       </div>
     </header>
 
-    <!-- Expandable Multi-Session + Subagent Tree + Quick Reply Popover -->
-    <section id="session-popover" class="session-popover hidden" aria-label="Active Sessions">
-      <div class="pop-head">
-        <span id="pop-summary" class="pop-title">Sessions</span>
-        <div class="pop-actions">
-          <button id="btn-sound" class="pop-icon-btn" type="button" title="Toggle alert chime">🔕</button>
-          <button id="pop-close" class="pop-icon-btn" type="button" aria-label="Close">✕</button>
+    <!-- Codex-Style Stacked & Expandable Floating Banner Deck -->
+    <section id="banner-stack" class="banner-stack hidden" aria-label="Session Banners">
+      <div id="stack-bar" class="stack-bar hidden">
+        <span id="stack-summary" class="stack-summary">Sessions</span>
+        <div class="stack-bar-actions">
+          <button id="btn-sound" class="stack-bar-btn" type="button" data-i18n-title="soundTitle" aria-label="Toggle alert chime"></button>
+          <button id="btn-stack-close" class="stack-bar-btn" type="button" aria-label="Collapse">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18"></path>
+              <path d="m6 6 12 12"></path>
+            </svg>
+          </button>
         </div>
       </div>
-      <div id="session-list" class="session-list"></div>
+      <div id="banner-list" class="banner-list"></div>
     </section>
-
-    <!-- Codex-Style Proactive Status Alert Banner -->
-    <div id="status-alert" class="status-alert hidden" role="alert">
-      <span id="alert-icon" class="alert-icon">✨</span>
-      <div id="alert-body" class="alert-meta">
-        <div id="alert-title" class="alert-title"></div>
-        <div id="alert-text" class="alert-text"></div>
-      </div>
-      <button id="alert-jump" class="alert-btn" type="button" data-i18n="btnLocate">Jump</button>
-      <button id="alert-close" class="alert-dismiss" type="button" aria-label="Dismiss">✕</button>
-    </div>
 
     <!-- Full-Bleed Interactive Terrarium Canvas -->
     <main class="stage-wrap">
@@ -85,88 +99,136 @@
       <div id="hover-hint" class="hover-hint hidden"></div>
     </main>
 
-    <!-- Floating Overlay Bottom Multi-Session Capsule (Codex-style) -->
+    <!-- Codex-Style 3-Action Floating Pill Dock (Overlay mode) -->
     <div id="overlay-dock" class="overlay-dock">
-      <button id="session-pill" class="session-pill" type="button">
-        <span id="pill-dot" class="pill-dot"></span>
-        <span id="pill-text" class="pill-text">0 Sessions</span>
-        <span id="pill-badge" class="pill-badge hidden">0</span>
-        <span id="pill-caret" class="pill-caret">▾</span>
-      </button>
+      <div id="codex-dock" class="codex-dock" role="toolbar" aria-label="Companion Controls">
+        <button id="dock-reply" class="dock-btn" type="button" data-i18n-title="dockReplyTitle" aria-label="Quick reply">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+            <path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"></path>
+          </svg>
+        </button>
+        <span class="dock-divider" aria-hidden="true"></span>
+        <button id="dock-activity" class="dock-btn dock-activity idle" type="button" data-i18n-title="dockJumpTitle" aria-label="Active session">
+          <span class="wave-bars" aria-hidden="true">
+            <span class="wb wb1"></span>
+            <span class="wb wb2"></span>
+            <span class="wb wb3"></span>
+            <span class="wb wb4"></span>
+          </span>
+          <span id="dock-dot" class="dock-badge-dot hidden"></span>
+        </button>
+        <span class="dock-divider" aria-hidden="true"></span>
+        <button id="dock-expand" class="dock-btn" type="button" data-i18n-title="dockExpandTitle" aria-expanded="false" aria-label="Expand banners">
+          <svg id="dock-caret" class="dock-caret" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m18 15-6-6-6 6"></path>
+          </svg>
+        </button>
+      </div>
     </div>
 
-    <!-- Compact Status HUD Footer (Sidecar pane mode) -->
+    <!-- Quiet Status Strip Footer (Sidecar pane mode) -->
     <footer id="hud-footer" class="hud-footer">
-      <div class="xp-wrap" title="Coding XP">
-        <div class="xp-bar"><div id="xp-fill" class="xp-fill" style="width: 0%"></div></div>
-        <span id="xp-text" class="hud-stat">0 XP</span>
-      </div>
-      <span id="affinity-text" class="hud-stat">♥ 50</span>
-      <button id="hud-sessions-btn" class="hud-sess-btn" type="button">
+      <button id="hud-sessions-btn" class="hud-sess-btn" type="button" aria-expanded="false">
         <span id="hud-sess-dot" class="pill-dot"></span>
-        <span id="session-stat" class="hud-stat"></span>
+        <span id="session-stat" class="hud-stat" data-i18n="pillEmpty">Idle</span>
+        <svg class="hud-caret" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m18 15-6-6-6 6"></path>
+        </svg>
       </button>
       <span class="spacer"></span>
-      <button id="btn-quick-hatch" class="mini-hatch-btn" type="button" data-i18n-title="hatchTitle">
-        <span>🥚</span><span data-i18n="hatchBtn">Hatch</span>
+      <div class="hud-meta">
+        <span id="pet-level" class="lvl-tag">Lv.1</span>
+        <div class="xp-wrap" title="Coding XP">
+          <div class="xp-bar"><div id="xp-fill" class="xp-fill" style="width: 0%"></div></div>
+          <span id="xp-text" class="hud-stat muted">0 XP</span>
+        </div>
+        <span class="hud-affinity" title="Affinity">
+          <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"></path>
+          </svg>
+          <span id="affinity-text" class="hud-stat">50</span>
+        </span>
+      </div>
+      <button id="btn-quick-hatch" class="mini-hatch-btn" type="button" data-i18n-title="hatchTitle" aria-label="Hatch custom pet">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"></path>
+        </svg>
+        <span data-i18n="hatchBtn">Hatch</span>
       </button>
     </footer>
   </div>
 
-  <!-- Slide-Over Wardrobe & Animation Lab Drawer -->
+  <!-- Slide-Over Appearance & Companions Sheet -->
   <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
-  <aside id="wardrobe-drawer" class="drawer hidden" role="dialog" aria-label="Pet Wardrobe">
+  <aside id="wardrobe-drawer" class="drawer hidden" role="dialog" aria-label="Appearance & Companions">
     <div class="drawer-head">
-      <span class="drawer-title" data-i18n="wardrobeHeading">Pet Wardrobe &amp; Lab</span>
-      <button id="drawer-close" class="tb-icon-btn" type="button">✕</button>
+      <span class="drawer-title" data-i18n="wardrobeHeading">Companions</span>
+      <button id="drawer-close" class="tb-icon-btn" type="button" aria-label="Close">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 6 6 18"></path>
+          <path d="m6 6 12 12"></path>
+        </svg>
+      </button>
     </div>
 
     <div class="drawer-body">
       <section class="drawer-sec">
-        <div class="sec-label" data-i18n="sectionPets">Companions</div>
+        <div class="sec-head">
+          <span class="sec-label" data-i18n="sectionPets">Library</span>
+        </div>
         <div id="pet-grid" class="pet-grid"></div>
-        <div class="sec-hint" data-i18n="codexHint">Auto-loads Codex pets from ~/.codex/pets/ and hatched pets.</div>
+        <div class="sec-hint" data-i18n="codexHint">Auto-discovers ~/.codex/pets/ and hatched companions.</div>
       </section>
 
       <section class="drawer-sec">
-        <div class="sec-label" data-i18n="sectionScene">Backdrop Scene</div>
-        <div class="seg-row">
-          <button class="seg-btn" data-scene="desk" type="button" data-i18n="sceneDesk">Cozy Desk</button>
+        <div class="sec-label" data-i18n="sectionScene">Stage</div>
+        <div class="seg-row" role="radiogroup" aria-label="Stage">
+          <button class="seg-btn" data-scene="minimal" type="button" data-i18n="sceneMinimal">Studio</button>
+          <button class="seg-btn" data-scene="desk" type="button" data-i18n="sceneDesk">Desk</button>
           <button class="seg-btn" data-scene="garden" type="button" data-i18n="sceneGarden">Sakura</button>
-          <button class="seg-btn" data-scene="night" type="button" data-i18n="sceneNight">Starry</button>
+          <button class="seg-btn" data-scene="night" type="button" data-i18n="sceneNight">Night</button>
         </div>
       </section>
 
       <section class="drawer-sec">
-        <div class="sec-label" data-i18n="sectionSwarm">Multi-Agent / Swarm</div>
-        <div class="swarm-row">
-          <label class="inline-check">
-            <input id="chk-subagents" type="checkbox" checked>
-            <span data-i18n="showSubagents">Show Subagent &amp; Swarm pets</span>
+        <div class="sec-label" data-i18n="sectionSwarm">Multi-Agent</div>
+        <div class="setting-row">
+          <label class="toggle-row" for="chk-subagents">
+            <span class="toggle-label" data-i18n="showSubagents">Show subagent companions</span>
+            <span class="mac-switch">
+              <input id="chk-subagents" type="checkbox" checked>
+              <span class="mac-switch-track"></span>
+            </span>
           </label>
-          <button id="btn-demo-swarm" class="pill-btn" type="button" data-i18n="demoSwarm">Demo Swarm (3)</button>
+          <button id="btn-demo-swarm" class="ghost-pill-btn" type="button" data-i18n="demoSwarm">Demo (3)</button>
         </div>
       </section>
 
       <section class="drawer-sec">
-        <div class="sec-label" data-i18n="sectionTest">Preview States</div>
+        <div class="sec-label" data-i18n="sectionTest">Preview Motion</div>
         <div id="state-chips" class="chip-grid">
           <button class="state-chip active" data-mood="" type="button" data-i18n="btnLive">Live</button>
-          <button class="state-chip" data-mood="working" type="button" data-i18n="moodWorking">Coding</button>
-          <button class="state-chip" data-mood="review" type="button" data-i18n="moodReview">Reviewing</button>
+          <button class="state-chip" data-mood="working" type="button" data-i18n="moodWorking">Working</button>
+          <button class="state-chip" data-mood="review" type="button" data-i18n="moodReview">Reading</button>
           <button class="state-chip" data-mood="waiting" type="button" data-i18n="moodWaiting">Thinking</button>
-          <button class="state-chip" data-mood="jumping" type="button" data-i18n="moodJumping">Done!</button>
-          <button class="state-chip" data-mood="waving" type="button" data-i18n="moodWaving">Hello!</button>
-          <button class="state-chip" data-mood="failed" type="button" data-i18n="moodFailed">Oops!</button>
-          <button class="state-chip" data-mood="sleeping" type="button" data-i18n="moodSleeping">Napping</button>
+          <button class="state-chip" data-mood="jumping" type="button" data-i18n="moodJumping">Done</button>
+          <button class="state-chip" data-mood="waving" type="button" data-i18n="moodWaving">Ready</button>
+          <button class="state-chip" data-mood="failed" type="button" data-i18n="moodFailed">Error</button>
+          <button class="state-chip" data-mood="sleeping" type="button" data-i18n="moodSleeping">Resting</button>
         </div>
       </section>
 
       <section class="drawer-sec">
-        <div class="sec-label">🥚 /hatch-pet</div>
+        <div class="sec-label" data-i18n="sectionHatch">Hatch Custom Pet</div>
         <div class="hatch-form">
-          <input id="hatch-input" type="text" data-i18n-placeholder="hatchInputPlaceholder" placeholder="Describe a new pet...">
-          <button id="btn-do-hatch" class="primary-btn" type="button" data-i18n="hatchAction">🥚 Hatch via Agent</button>
+          <input id="hatch-input" type="text" data-i18n-placeholder="hatchInputPlaceholder" placeholder="Describe a companion...">
+          <button id="btn-do-hatch" class="primary-btn" type="button">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"></path>
+            </svg>
+            <span data-i18n="hatchAction">Hatch via Agent</span>
+          </button>
         </div>
       </section>
     </div>
