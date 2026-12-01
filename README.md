@@ -6,7 +6,7 @@
 
 **Codex-style frameless floating companion, 1-PNG instant animated pet, multi-session monitor & 32-bit pixel Swarm terrarium for Google Antigravity.**
 
-[![Version](https://img.shields.io/badge/version-0.6.2-3b82f6.svg)](plugin.json)
+[![Version](https://img.shields.io/badge/version-0.6.3-3b82f6.svg)](plugin.json)
 [![Platform](https://img.shields.io/badge/Antigravity-Official%20Plugin-10b981.svg)](plugin.json)
 [![Zero Patch](https://img.shields.io/badge/Host%20Patching-Zero-8b5cf6.svg)](#architecture)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b.svg)](LICENSE)
@@ -48,8 +48,8 @@ English | **[简体中文](./README.zh-CN.md)**
 
 - **🖼️ 1-PNG Instant Animated Companion (with Auto Background Cutout)**
   - Upload **any** single PNG / WebP / JPG straight from the Wardrobe drawer — built-in **1-click solid/white background auto-cutout** (border flood-fill + anti-aliased edge de-spill + bottom-flush crop) strips white/solid backgrounds in `<30ms` with zero external dependencies, then brings your character to life with procedural breathing, parabolic hopping walk, work micro-motion, victory bounce, nap squash, error shake, and gentle cursor tilt. Hover any custom card's top-left `×` button to remove it cleanly.
-- **🧹 Smart `>150k` Context Sense & 1-Click `/compact`**
-  - Tracks live conversation context size & prompt-cache hit rate from local `transcript.jsonl` (`input + cache_read + output` tokens). When an idle session crosses `150k` tokens (approaching the prompt-cache latency cliff), a gentle non-intrusive **`🧹 Context 168k · /compact`** pill floats above your companion — click once from either the Floating Overlay or Sidecar to dispatch `/compact` directly.
+- **🧹 Per-Session `>150k` Context Badge & Jump-to-Compact Hint**
+  - Tracks live conversation context size & prompt-cache hit rate from local `transcript.jsonl` (`input + cache_read + output` tokens). When any session crosses `150k` tokens, its corresponding **session banner row** highlights a **`🧹 172k`** badge and gentle `/compact` reminder — click that session card to jump straight to the conversation and compact at your own pace (never auto-fires `/compact`).
 - **🎨 4 Handcrafted 32-Bit Pixel-Art Room Scenes & Multi-Agent Swarm**
   - Ships offline with 4 original pixel companions (**Mochi** Calico Cat, **Bibo** Astro-Bot, **Kuro** Shiba Inu, **Pip** Penguin), **4 atmospheric 32-bit pixel rooms** (`Studio` / `Desk` auto light & dark / `Sakura` / `Night`), a live 2-column `<canvas>` pet gallery, physics treats, XP/affinity progression, and flanking mini-pets for active Subagents & `/swarm` workers.
 - **🪟 Codex-Style Frameless Transparent Floating Mode (macOS Native)**

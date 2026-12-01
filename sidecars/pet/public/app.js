@@ -40,10 +40,6 @@
   const sessionStatEl = $('session-stat');
   const hudSessDotEl = $('hud-sess-dot');
   const hudSessBtnEl = $('hud-sessions-btn');
-  const contextNudgeEl = $('context-nudge');
-  const contextNudgeLabelEl = $('context-nudge-label');
-  const btnContextCompactEl = $('btn-context-compact');
-  const btnContextDismissEl = $('btn-context-dismiss');
   const hoverHintEl = $('hover-hint');
 
   const bannerStackEl = $('banner-stack');
@@ -126,8 +122,6 @@
   // Per-session dismissal & optimistic reply maps
   const dismissedBySession = new Map(); // sessionId -> updatedAt at dismissal
   const optimisticSent = new Map();     // sessionId -> expiresAtMs
-  const snoozedContextBuckets = new Map(); // sessionId -> Math.floor(contextTokens / 40000)
-  let activeContextNudgeSession = null;
 
   function postNative(payload) {
     try {
@@ -680,6 +674,9 @@
               : (subText || prefixMap[activeAlert.kind] || '')),
         status: activeAlert.kind || 'completed',
         updatedAt: Date.now(),
+        contextTokens: matchSess?.contextTokens || 0,
+        cacheHitPct: matchSess?.cacheHitPct || 0,
+        contextLevel: matchSess?.contextLevel || 'ok',
         subagents: matchSess?.subagents || [],
         isAlert: true,
         isFocused: Boolean(matchSess?.isFocused),
@@ -692,20 +689,29 @@
     for (const sess of sessions) {
       if (seen.has(sess.id)) continue;
       const dismissedTs = dismissedBySession.get(sess.id);
-      if (!stackExpanded && dismissedTs && dismissedTs === (sess.updatedAt || 0) && sess.status !== 'running' && sess.status !== 'waiting') {
+      const hasHighCtx = sess.contextLevel === 'warn' || sess.contextLevel === 'high';
+      if (!stackExpanded && !hasHighCtx && dismissedTs && dismissedTs === (sess.updatedAt || 0) && sess.status !== 'running' && sess.status !== 'waiting') {
         continue;
       }
       seen.add(sess.id);
       const isOptimistic = (optimisticSent.get(sess.id) || 0) > Date.now();
+      const ctxLbl = (sess.contextTokens || 0) >= 150000 ? formatCtxTokens(sess.contextTokens) : '';
+      const rawSub = statusSubtitle(sess);
+      const subtitle = (!isOptimistic && hasHighCtx && sess.status !== 'running' && sess.status !== 'error')
+        ? t('ctxBannerHint', { ctx: ctxLbl })
+        : rawSub;
       items.push({
         id: sess.id,
         jumpId: sess.id,
         parentId: '',
         projectId: sess.projectId || '',
         title: sess.title || sess.id,
-        subtitle: statusSubtitle(sess),
+        subtitle,
         status: isOptimistic ? 'running' : (sess.status || 'idle'),
         updatedAt: sess.updatedAt || 0,
+        contextTokens: sess.contextTokens || 0,
+        cacheHitPct: sess.cacheHitPct || 0,
+        contextLevel: sess.contextLevel || 'ok',
         subagents: sess.subagents || [],
         isAlert: false,
         isOptimistic,
@@ -986,7 +992,7 @@
       reply: openReplySessionId,
       hi: highlightedSubId,
       items: (stackExpanded ? items : items.slice(0, 3)).map((it) => [
-        it.id, it.title, it.subtitle, it.status, it.isAlert, it.isOptimistic, it.subagents?.length || 0,
+        it.id, it.title, it.subtitle, it.status, it.isAlert, it.isOptimistic, it.subagents?.length || 0, it.contextLevel, Math.round((it.contextTokens || 0) / 1000),
       ]),
     });
     if (!force && renderSig === lastBannerRenderSig) {
@@ -1056,9 +1062,20 @@
       title.title = item.title;
       head.appendChild(title);
 
+      const hasCtxWarn = item.contextLevel === 'warn' || item.contextLevel === 'high';
+      if ((item.contextTokens || 0) > 0 && (stackExpanded || (index === 0 && hasCtxWarn))) {
+        const ctxTag = document.createElement('span');
+        ctxTag.className = `banner-ctx-tag${hasCtxWarn ? ` ${item.contextLevel}` : ''}`;
+        const ctxLbl = formatCtxTokens(item.contextTokens);
+        ctxTag.textContent = hasCtxWarn ? `🧹 ${ctxLbl}` : ctxLbl;
+        ctxTag.title = t('ctxTagTitle', { ctx: ctxLbl, cache: item.cacheHitPct ?? 0 });
+        head.appendChild(ctxTag);
+      }
+
       if (!stackExpanded && index === 0 && items.length > 1) {
         const more = document.createElement('span');
-        more.className = 'banner-stack-count';
+        const bgHasWarn = items.slice(1).some((x) => x.contextLevel === 'warn' || x.contextLevel === 'high');
+        more.className = `banner-stack-count${bgHasWarn ? ' has-ctx-warn' : ''}`;
         more.textContent = t('stackMore', { n: items.length - 1 });
         head.appendChild(more);
       }
@@ -1643,7 +1660,7 @@
         h: Math.round(cRect.height * 0.62),
       });
     }
-    for (const el of [codexDockEl, stackBarEl, bannerListEl, contextNudgeEl]) {
+    for (const el of [codexDockEl, stackBarEl, bannerListEl]) {
       if (!el || el.classList.contains('hidden')) continue;
       if ((el === stackBarEl || el === bannerListEl) && bannerStackEl.classList.contains('hidden')) continue;
       const r = el.getBoundingClientRect();
@@ -1665,44 +1682,6 @@
     return `${Math.max(1, Math.round(n / 1000))}k`;
   }
 
-  async function triggerCompactForSession(sess) {
-    const targetId = sess?.id || convId();
-    const title = sess?.title || 'Session';
-    const tok = Number(sess?.contextTokens || currentSnapshot?.stats?.contextTokens || 0);
-    if (targetId && tok > 0) {
-      snoozedContextBuckets.set(targetId, Math.floor(tok / 40000));
-    }
-    contextNudgeEl?.classList.add('hidden');
-    terrarium.triggerTransient('jumping', 1.8, '🧹 /compact!');
-    terrarium.spawnHaloParticles(terrarium.main.x || 120, terrarium.mainFootY() - 72, 'sparkle', 5);
-
-    if (!isOverlay && window.sidecar?.agent?.sendMessage && targetId && targetId === convId()) {
-      try {
-        await window.sidecar.agent.sendMessage('/compact', targetId);
-        showToast(t('toastCompactSent', { title }), 2600);
-        requestAnimationFrame(() => syncNativeBounds());
-        return;
-      } catch {}
-    }
-    if (targetId) {
-      try {
-        await apiPost('/api/sessions/reply', {
-          conversationId: targetId,
-          projectId: sess?.projectId || '',
-          message: '/compact',
-        });
-        showToast(t('toastCompactSent', { title }), 2600);
-        requestAnimationFrame(() => syncNativeBounds());
-        return;
-      } catch {}
-    }
-    try {
-      await navigator.clipboard.writeText('/compact');
-    } catch {}
-    showToast(t('toastCompactCopied'), 2600);
-    requestAnimationFrame(() => syncNativeBounds());
-  }
-
   function updateContextSenseUI(snap) {
     const sessions = snap?.sessions || [];
     const focused = sessions.find((s) => s.isFocused) || sessions[0] || null;
@@ -1720,43 +1699,6 @@
         ctxHudBtnEl.title = t('ctxHudTitle', { ctx: lbl, cache: hudCache });
       } else {
         ctxHudBtnEl.classList.add('hidden');
-      }
-    }
-
-    // Pick best non-running >=150k session that hasn't been snoozed in the current 40k bucket
-    let candidate = null;
-    const pool = focused ? [focused, ...sessions.filter((s) => s.id !== focused.id)] : sessions;
-    for (const s of pool) {
-      const tok = Number(s?.contextTokens || 0);
-      if (tok < 150000 || s.running) continue;
-      const bucket = Math.floor(tok / 40000);
-      if ((snoozedContextBuckets.get(s.id) ?? -1) >= bucket) continue;
-      candidate = s;
-      break;
-    }
-    if (!candidate && hudTok >= 150000 && snap?.mood !== 'working' && snap?.mood !== 'review') {
-      const fallbackId = snap?.conversationId || convId() || 'active';
-      const bucket = Math.floor(hudTok / 40000);
-      if ((snoozedContextBuckets.get(fallbackId) ?? -1) < bucket) {
-        candidate = {
-          id: fallbackId,
-          title: focused?.title || 'Current Session',
-          projectId: focused?.projectId || '',
-          contextTokens: hudTok,
-          contextLevel: hudLvl,
-        };
-      }
-    }
-
-    activeContextNudgeSession = candidate;
-    if (contextNudgeEl && contextNudgeLabelEl) {
-      if (candidate && !stackExpanded && !miniMode) {
-        const lbl = formatCtxTokens(candidate.contextTokens);
-        contextNudgeLabelEl.textContent = t('ctxNudgeLabel', { ctx: lbl });
-        contextNudgeEl.classList.toggle('high', candidate.contextLevel === 'high');
-        contextNudgeEl.classList.remove('hidden');
-      } else {
-        contextNudgeEl.classList.add('hidden');
       }
     }
   }
@@ -2045,31 +1987,8 @@
     }
   });
 
-  btnContextCompactEl?.addEventListener('click', (ev) => {
-    ev.stopPropagation();
-    if (activeContextNudgeSession) {
-      triggerCompactForSession(activeContextNudgeSession);
-    }
-  });
-
-  btnContextDismissEl?.addEventListener('click', (ev) => {
-    ev.stopPropagation();
-    if (activeContextNudgeSession?.id) {
-      const bucket = Math.floor((Number(activeContextNudgeSession.contextTokens) || 150000) / 40000);
-      snoozedContextBuckets.set(activeContextNudgeSession.id, bucket);
-    }
-    contextNudgeEl?.classList.add('hidden');
-    requestAnimationFrame(() => syncNativeBounds());
-  });
-
   ctxHudBtnEl?.addEventListener('click', () => {
-    const sessions = currentSnapshot?.sessions || [];
-    const focused = sessions.find((s) => s.isFocused) || sessions[0] || {
-      id: currentSnapshot?.conversationId || convId(),
-      title: 'Current Session',
-      contextTokens: currentSnapshot?.stats?.contextTokens || 0,
-    };
-    triggerCompactForSession(focused);
+    setStackExpanded(!stackExpanded);
   });
 
   function readAsDataUrlRaw(file) {

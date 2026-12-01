@@ -6,7 +6,7 @@
 
 **面向 Google Antigravity 的 Codex 同款无边框透明悬浮桌宠、1-PNG 单图动态宠、32-bit 像素舞台与多 Session 状态提醒插件。**
 
-[![Version](https://img.shields.io/badge/version-0.6.2-3b82f6.svg)](plugin.json)
+[![Version](https://img.shields.io/badge/version-0.6.3-3b82f6.svg)](plugin.json)
 [![Platform](https://img.shields.io/badge/Antigravity-官方插件架构-10b981.svg)](plugin.json)
 [![Zero Patch](https://img.shields.io/badge/客户端魔改-零补丁-8b5cf6.svg)](#项目架构)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b.svg)](LICENSE)
@@ -48,8 +48,8 @@
 
 - **🖼️ 单图秒变动态宠（1-PNG Instant Pet · 内置自动抠除纯色/白底）**
   - 无需精灵表、无需 PS！在衣柜抽屉上传**任意一张** PNG / WebP / JPG，默认开启纯前端 **一键抠除纯色/白色背景**（四角 Flood-Fill + 边缘羽化去白边 + 脚底贴地裁剪），立即赋予角色呼吸起伏、抛物线跳跃走动、工作微动、庆祝弹跳、打盹压扁、报错抖动与鼠标微弱倾斜跟随；悬停自定义卡片左上角 `×` 即可一键移除。
-- **🧹 `>150k` 上下文膨胀感知与一键 `/compact` 温柔提醒**
-  - 本地只读解析 `transcript.jsonl` 实时计算当前会话真实上下文水位与缓存命中率。当空闲会话超过 `150k` tokens 时，桌宠上方轻柔浮现 **`🧹 上下文 168k · 点我 /compact`** 胶囊（支持按梯度静默关闭不打扰），无论在桌面悬浮窗还是右侧栏单击即可一键向该会话发送 `/compact`。
+- **🧹 会话级 `>150k` 上下文膨胀标注与跳转提醒**
+  - 本地只读解析 `transcript.jsonl` 精确计算各会话真实上下文水位与缓存命中率。当任意会话超过 `150k` tokens 时，直接在**对应的会话横幅条**上标注琥珀/珊瑚色 **`🧹 172k`** 徽章与建议压缩提示——点击该会话卡片即可秒跳过去自行决定何时输入 `/compact`（绝不越权自动代发指令）。
 - **🎨 4 套 32-bit 像素房间舞台、4 只内置像素宠与多 Agent 伴宠**
   - 内置 **麻薯猫（Mochi）**、**小比波（Bibo）**、**小柴柴（Kuro）**、**皮普企鹅（Pip）** 与 **4 套精绘 32-bit 像素房间场景**（极简 Studio / 书桌明暗双主题 / 樱花庭院 / 静谧夜空），配备 2 列实时 `<canvas>` 图鉴网格、物理投喂与 XP 亲密度成长；当前会话的子 Agent / `/swarm` 成员会化身迷你伴宠站在两侧，点击即可直跳对应会话。
 - **🪟 Codex 同款无边框透明悬浮模式（macOS 原生）**

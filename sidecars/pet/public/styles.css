@@ -458,8 +458,7 @@ html.overlay-mode.mini-mode .mini-capsule.alert-completed {
 
 /* Wave 2: Screen Edge-Docking Peek ("偷看" half-hidden tucked state) */
 html.overlay-mode.edge-peeking .banner-stack,
-html.overlay-mode.edge-peeking .overlay-dock,
-html.overlay-mode.edge-peeking .context-nudge {
+html.overlay-mode.edge-peeking .overlay-dock {
   opacity: 0;
   pointer-events: none;
   transition: opacity 160ms ease;
@@ -831,6 +830,48 @@ html:not(.overlay-mode) .banner-stack.expanded .banner-list {
 .banner-card:hover .banner-stack-count {
   background: var(--hover-strong);
   color: var(--glass-fg);
+}
+
+.banner-stack-count.has-ctx-warn {
+  border: 1px solid rgba(245, 158, 11, 0.48);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
+}
+
+.banner-ctx-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 17px;
+  padding: 0 5.5px;
+  border-radius: 999px;
+  background: var(--glass-hover);
+  color: var(--glass-muted);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.banner-ctx-tag.warn {
+  border: 1px solid rgba(245, 158, 11, 0.48);
+  background: rgba(245, 158, 11, 0.15);
+  color: #fbbf24;
+}
+
+.banner-ctx-tag.high {
+  border: 1px solid rgba(244, 63, 94, 0.52);
+  background: rgba(244, 63, 94, 0.16);
+  color: #fb7185;
+}
+
+:root[data-theme="light"] .banner-ctx-tag.warn {
+  color: #d97706;
+}
+
+:root[data-theme="light"] .banner-ctx-tag.high {
+  color: #e11d48;
 }
 
 .banner-age {
@@ -1300,86 +1341,7 @@ html.overlay-mode .overlay-dock {
   white-space: nowrap;
 }
 
-/* Gentle >150k Context Sense & 1-Click /compact Pill */
-.context-nudge {
-  position: absolute;
-  top: 8px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 32;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  height: 24px;
-  padding: 0 4px 0 8px;
-  border-radius: 999px;
-  border: 1px solid rgba(245, 158, 11, 0.45);
-  background: var(--glass-bg-strong);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
-  box-shadow: inset 0 0.5px 0 var(--glass-rim), 0 4px 14px rgba(245, 158, 11, 0.16);
-  pointer-events: auto;
-  animation: bannerBarIn 200ms var(--ease-spring) both;
-}
-
-html.overlay-mode .context-nudge {
-  top: 2px;
-}
-
-.context-nudge.high {
-  border-color: rgba(244, 63, 94, 0.52);
-  box-shadow: inset 0 0.5px 0 var(--glass-rim), 0 4px 14px rgba(244, 63, 94, 0.22);
-}
-
-.context-nudge-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 0 3px 0 0;
-  border: none;
-  background: transparent;
-  color: var(--glass-fg);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.context-nudge-action:hover {
-  color: #fbbf24;
-}
-
-.context-nudge.high .context-nudge-action:hover {
-  color: #fb7185;
-}
-
-.ctx-broom {
-  font-size: 11px;
-  line-height: 1;
-}
-
-.context-nudge-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 17px;
-  height: 17px;
-  padding: 0;
-  border: none;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--glass-muted);
-  font-size: 12px;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.context-nudge-close:hover {
-  background: var(--glass-hover);
-  color: var(--glass-fg);
-}
-
+/* Sidecar Footer Context Readout */
 .ctx-hud-btn {
   display: inline-flex;
   align-items: center;
