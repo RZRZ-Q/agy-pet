@@ -34,10 +34,16 @@
   const moodLabelEl = $('mood-label');
   const xpFillEl = $('xp-fill');
   const xpTextEl = $('xp-text');
+  const ctxHudBtnEl = $('ctx-hud-btn');
+  const ctxHudTextEl = $('ctx-hud-text');
   const affinityTextEl = $('affinity-text');
   const sessionStatEl = $('session-stat');
   const hudSessDotEl = $('hud-sess-dot');
   const hudSessBtnEl = $('hud-sessions-btn');
+  const contextNudgeEl = $('context-nudge');
+  const contextNudgeLabelEl = $('context-nudge-label');
+  const btnContextCompactEl = $('btn-context-compact');
+  const btnContextDismissEl = $('btn-context-dismiss');
   const hoverHintEl = $('hover-hint');
 
   const bannerStackEl = $('banner-stack');
@@ -75,6 +81,7 @@
   const btnOverlay = $('btn-overlay');
   const importPngNameEl = $('import-png-name');
   const importPngFileEl = $('import-png-file');
+  const chkImportCutoutEl = $('chk-import-cutout');
   const btnImportPngEl = $('btn-import-png');
   const hatchInputEl = $('hatch-input');
   const toastEl = $('toast');
@@ -119,6 +126,8 @@
   // Per-session dismissal & optimistic reply maps
   const dismissedBySession = new Map(); // sessionId -> updatedAt at dismissal
   const optimisticSent = new Map();     // sessionId -> expiresAtMs
+  const snoozedContextBuckets = new Map(); // sessionId -> Math.floor(contextTokens / 40000)
+  let activeContextNudgeSession = null;
 
   function postNative(payload) {
     try {
@@ -1634,9 +1643,9 @@
         h: Math.round(cRect.height * 0.62),
       });
     }
-    for (const el of [codexDockEl, stackBarEl, bannerListEl]) {
+    for (const el of [codexDockEl, stackBarEl, bannerListEl, contextNudgeEl]) {
       if (!el || el.classList.contains('hidden')) continue;
-      if (el !== codexDockEl && bannerStackEl.classList.contains('hidden')) continue;
+      if ((el === stackBarEl || el === bannerListEl) && bannerStackEl.classList.contains('hidden')) continue;
       const r = el.getBoundingClientRect();
       if (r.width > 4 && r.height > 4) {
         rects.push({
@@ -1648,6 +1657,108 @@
       }
     }
     return rects;
+  }
+
+  function formatCtxTokens(tokens) {
+    const n = Number(tokens) || 0;
+    if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M`;
+    return `${Math.max(1, Math.round(n / 1000))}k`;
+  }
+
+  async function triggerCompactForSession(sess) {
+    const targetId = sess?.id || convId();
+    const title = sess?.title || 'Session';
+    const tok = Number(sess?.contextTokens || currentSnapshot?.stats?.contextTokens || 0);
+    if (targetId && tok > 0) {
+      snoozedContextBuckets.set(targetId, Math.floor(tok / 40000));
+    }
+    contextNudgeEl?.classList.add('hidden');
+    terrarium.triggerTransient('jumping', 1.8, '🧹 /compact!');
+    terrarium.spawnHaloParticles(terrarium.main.x || 120, terrarium.mainFootY() - 72, 'sparkle', 5);
+
+    if (!isOverlay && window.sidecar?.agent?.sendMessage && targetId && targetId === convId()) {
+      try {
+        await window.sidecar.agent.sendMessage('/compact', targetId);
+        showToast(t('toastCompactSent', { title }), 2600);
+        requestAnimationFrame(() => syncNativeBounds());
+        return;
+      } catch {}
+    }
+    if (targetId) {
+      try {
+        await apiPost('/api/sessions/reply', {
+          conversationId: targetId,
+          projectId: sess?.projectId || '',
+          message: '/compact',
+        });
+        showToast(t('toastCompactSent', { title }), 2600);
+        requestAnimationFrame(() => syncNativeBounds());
+        return;
+      } catch {}
+    }
+    try {
+      await navigator.clipboard.writeText('/compact');
+    } catch {}
+    showToast(t('toastCompactCopied'), 2600);
+    requestAnimationFrame(() => syncNativeBounds());
+  }
+
+  function updateContextSenseUI(snap) {
+    const sessions = snap?.sessions || [];
+    const focused = sessions.find((s) => s.isFocused) || sessions[0] || null;
+    const hudTok = Number(snap?.stats?.contextTokens || focused?.contextTokens || 0);
+    const hudCache = Number(snap?.stats?.cacheHitPct ?? focused?.cacheHitPct ?? 0);
+    const hudLvl = snap?.stats?.contextLevel || focused?.contextLevel || 'ok';
+
+    if (ctxHudBtnEl && ctxHudTextEl) {
+      if (hudTok > 0) {
+        const lbl = formatCtxTokens(hudTok);
+        ctxHudBtnEl.classList.remove('hidden');
+        ctxHudBtnEl.classList.toggle('warn', hudLvl === 'warn');
+        ctxHudBtnEl.classList.toggle('high', hudLvl === 'high');
+        ctxHudTextEl.textContent = hudLvl === 'ok' ? lbl : `🧹 ${lbl}`;
+        ctxHudBtnEl.title = t('ctxHudTitle', { ctx: lbl, cache: hudCache });
+      } else {
+        ctxHudBtnEl.classList.add('hidden');
+      }
+    }
+
+    // Pick best non-running >=150k session that hasn't been snoozed in the current 40k bucket
+    let candidate = null;
+    const pool = focused ? [focused, ...sessions.filter((s) => s.id !== focused.id)] : sessions;
+    for (const s of pool) {
+      const tok = Number(s?.contextTokens || 0);
+      if (tok < 150000 || s.running) continue;
+      const bucket = Math.floor(tok / 40000);
+      if ((snoozedContextBuckets.get(s.id) ?? -1) >= bucket) continue;
+      candidate = s;
+      break;
+    }
+    if (!candidate && hudTok >= 150000 && snap?.mood !== 'working' && snap?.mood !== 'review') {
+      const fallbackId = snap?.conversationId || convId() || 'active';
+      const bucket = Math.floor(hudTok / 40000);
+      if ((snoozedContextBuckets.get(fallbackId) ?? -1) < bucket) {
+        candidate = {
+          id: fallbackId,
+          title: focused?.title || 'Current Session',
+          projectId: focused?.projectId || '',
+          contextTokens: hudTok,
+          contextLevel: hudLvl,
+        };
+      }
+    }
+
+    activeContextNudgeSession = candidate;
+    if (contextNudgeEl && contextNudgeLabelEl) {
+      if (candidate && !stackExpanded && !miniMode) {
+        const lbl = formatCtxTokens(candidate.contextTokens);
+        contextNudgeLabelEl.textContent = t('ctxNudgeLabel', { ctx: lbl });
+        contextNudgeEl.classList.toggle('high', candidate.contextLevel === 'high');
+        contextNudgeEl.classList.remove('hidden');
+      } else {
+        contextNudgeEl.classList.add('hidden');
+      }
+    }
   }
 
   function syncNativeBounds(extra = {}) {
@@ -1751,6 +1862,7 @@
 
     renderBannerDeck(snap);
     renderMiniCapsule(snap);
+    updateContextSenseUI(snap);
 
     const profileScale = clampScale(snap.profile?.petScale ?? 1.0);
     if (lastSyncedProfileScale === null) {
@@ -1933,6 +2045,241 @@
     }
   });
 
+  btnContextCompactEl?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    if (activeContextNudgeSession) {
+      triggerCompactForSession(activeContextNudgeSession);
+    }
+  });
+
+  btnContextDismissEl?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    if (activeContextNudgeSession?.id) {
+      const bucket = Math.floor((Number(activeContextNudgeSession.contextTokens) || 150000) / 40000);
+      snoozedContextBuckets.set(activeContextNudgeSession.id, bucket);
+    }
+    contextNudgeEl?.classList.add('hidden');
+    requestAnimationFrame(() => syncNativeBounds());
+  });
+
+  ctxHudBtnEl?.addEventListener('click', () => {
+    const sessions = currentSnapshot?.sessions || [];
+    const focused = sessions.find((s) => s.isFocused) || sessions[0] || {
+      id: currentSnapshot?.conversationId || convId(),
+      title: 'Current Session',
+      contextTokens: currentSnapshot?.stats?.contextTokens || 0,
+    };
+    triggerCompactForSession(focused);
+  });
+
+  function readAsDataUrlRaw(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        let dataUrl = String(reader.result || '');
+        if (!/^data:image\/(png|webp|jpeg|jpg);base64,/i.test(dataUrl)) {
+          const extMatch = /\.(png|webp|jpe?g)$/i.exec(file.name || '');
+          const commaIdx = dataUrl.indexOf(',');
+          if (extMatch && commaIdx !== -1) {
+            const ext = extMatch[1].toLowerCase() === 'jpg' ? 'jpeg' : extMatch[1].toLowerCase();
+            dataUrl = `data:image/${ext};base64,${dataUrl.slice(commaIdx + 1)}`;
+          }
+        }
+        resolve(dataUrl);
+      };
+      reader.onerror = () => reject(new Error('File read error'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  /**
+   * Pure frontend HTML5 Canvas processor for 1-PNG uploads:
+   * - Resizes oversized images cleanly into <=512px (keeping crisp pixel-art sharp when <=128px)
+   * - Flood-fills uniform solid/white backgrounds from image borders + soft alpha/de-spill feathering
+   * - Auto-trims empty transparent padding with bottom-flush alignment so pet feet touch the floor
+   */
+  async function processUploadedPetImage(file, autoCutout = true) {
+    const objUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Decode failed'));
+        el.src = objUrl;
+      });
+      const nw = img.naturalWidth || img.width;
+      const nh = img.naturalHeight || img.height;
+      if (!nw || !nh) return readAsDataUrlRaw(file);
+
+      const maxSide = 512;
+      const scale = Math.max(nw, nh) > maxSide ? (maxSide / Math.max(nw, nh)) : 1;
+      const w = Math.max(1, Math.round(nw * scale));
+      const h = Math.max(1, Math.round(nh * scale));
+
+      const work = document.createElement('canvas');
+      work.width = w;
+      work.height = h;
+      const ctx = work.getContext('2d', { willReadFrequently: true });
+      ctx.imageSmoothingEnabled = nw > 128 || nh > 128;
+      if (ctx.imageSmoothingEnabled) ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, w, h);
+
+      const imgData = ctx.getImageData(0, 0, w, h);
+      const d = imgData.data;
+
+      if (autoCutout && w >= 4 && h >= 4) {
+        const corners = [
+          [0, 0],
+          [w - 1, 0],
+          [0, h - 1],
+          [w - 1, h - 1],
+        ];
+        let transparentCorners = 0;
+        const opaqueSamples = [];
+        for (const [cx, cy] of corners) {
+          const i = (cy * w + cx) * 4;
+          if (d[i + 3] < 28) {
+            transparentCorners++;
+          } else {
+            opaqueSamples.push([d[i], d[i + 1], d[i + 2]]);
+          }
+        }
+
+        // Run corner/border flood-fill only if image is not already transparent-background
+        if (transparentCorners < 3 && opaqueSamples.length >= 2) {
+          // Pick consensus corner color (pair of corners with closest RGB)
+          let bestPair = [opaqueSamples[0], opaqueSamples[1]];
+          let bestPairDiff = 999;
+          for (let a = 0; a < opaqueSamples.length; a++) {
+            for (let b = a + 1; b < opaqueSamples.length; b++) {
+              const diff = Math.max(
+                Math.abs(opaqueSamples[a][0] - opaqueSamples[b][0]),
+                Math.abs(opaqueSamples[a][1] - opaqueSamples[b][1]),
+                Math.abs(opaqueSamples[a][2] - opaqueSamples[b][2])
+              );
+              if (diff < bestPairDiff) {
+                bestPairDiff = diff;
+                bestPair = [opaqueSamples[a], opaqueSamples[b]];
+              }
+            }
+          }
+
+          if (bestPairDiff <= 48) {
+            const bgR = (bestPair[0][0] + bestPair[1][0]) >> 1;
+            const bgG = (bestPair[0][1] + bestPair[1][1]) >> 1;
+            const bgB = (bestPair[0][2] + bestPair[1][2]) >> 1;
+            const hardTol = 36;
+            const softTol = 68;
+            const colorDist = (r, g, b) => {
+              const dr = Math.abs(r - bgR);
+              const dg = Math.abs(g - bgG);
+              const db = Math.abs(b - bgB);
+              return Math.max(dr, dg, db) * 0.65 + (dr + dg + db) * 0.22;
+            };
+
+            const total = w * h;
+            const visited = new Uint8Array(total);
+            const queue = new Int32Array(total);
+            let qHead = 0;
+            let qTail = 0;
+
+            const trySeed = (x, y) => {
+              const idx = y * w + x;
+              if (visited[idx]) return;
+              const p = idx * 4;
+              if (d[p + 3] < 24 || colorDist(d[p], d[p + 1], d[p + 2]) <= hardTol) {
+                visited[idx] = 1;
+                queue[qTail++] = idx;
+              }
+            };
+
+            for (let x = 0; x < w; x++) {
+              trySeed(x, 0);
+              trySeed(x, h - 1);
+            }
+            for (let y = 1; y < h - 1; y++) {
+              trySeed(0, y);
+              trySeed(w - 1, y);
+            }
+
+            while (qHead < qTail) {
+              const idx = queue[qHead++];
+              d[idx * 4 + 3] = 0;
+              const x = idx % w;
+              const y = (idx - x) / w;
+              if (x > 0) trySeed(x - 1, y);
+              if (x + 1 < w) trySeed(x + 1, y);
+              if (y > 0) trySeed(x, y - 1);
+              if (y + 1 < h) trySeed(x, y + 1);
+            }
+
+            // Anti-aliased halo feathering & background color de-spill along silhouette boundary
+            for (let y = 0; y < h; y++) {
+              for (let x = 0; x < w; x++) {
+                const idx = y * w + x;
+                if (visited[idx]) continue;
+                const touchesBg =
+                  (x > 0 && visited[idx - 1]) ||
+                  (x + 1 < w && visited[idx + 1]) ||
+                  (y > 0 && visited[idx - w]) ||
+                  (y + 1 < h && visited[idx + w]);
+                if (!touchesBg) continue;
+                const p = idx * 4;
+                const cd = colorDist(d[p], d[p + 1], d[p + 2]);
+                if (cd < softTol) {
+                  const ramp = Math.max(0.08, Math.min(1, (cd - hardTol * 0.5) / (softTol - hardTol * 0.5)));
+                  d[p + 3] = Math.round(d[p + 3] * ramp);
+                  // Subtle RGB de-spill away from removed background color
+                  const keep = Math.max(0.35, ramp);
+                  d[p] = Math.max(0, Math.min(255, Math.round((d[p] - bgR * (1 - keep)) / keep)));
+                  d[p + 1] = Math.max(0, Math.min(255, Math.round((d[p + 1] - bgG * (1 - keep)) / keep)));
+                  d[p + 2] = Math.max(0, Math.min(255, Math.round((d[p + 2] - bgB * (1 - keep)) / keep)));
+                }
+              }
+            }
+          }
+        }
+      }
+
+      ctx.putImageData(imgData, 0, 0);
+
+      // Auto-crop transparent outer padding & align character feet flush to bottom
+      let minX = w, minY = h, maxX = -1, maxY = -1;
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          if (d[(y * w + x) * 4 + 3] >= 16) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+
+      if (maxX >= minX && maxY >= minY) {
+        const pad = Math.max(2, Math.round(Math.max(maxX - minX + 1, maxY - minY + 1) * 0.03));
+        const sx = Math.max(0, minX - pad);
+        const sy = Math.max(0, minY - pad);
+        const ex = Math.min(w - 1, maxX + pad);
+        const ey = Math.min(h - 1, maxY + 1); // bottom-flush so feet stand squarely on the shadow
+        const cw = ex - sx + 1;
+        const ch = ey - sy + 1;
+        if (cw > 0 && ch > 0 && (cw < w || ch < h)) {
+          const cropped = document.createElement('canvas');
+          cropped.width = cw;
+          cropped.height = ch;
+          cropped.getContext('2d').drawImage(work, sx, sy, cw, ch, 0, 0, cw, ch);
+          return cropped.toDataURL('image/png');
+        }
+      }
+      return work.toDataURL('image/png');
+    } catch {
+      return readAsDataUrlRaw(file);
+    } finally {
+      URL.revokeObjectURL(objUrl);
+    }
+  }
+
   if (btnImportPngEl && importPngFileEl) {
     btnImportPngEl.addEventListener('click', () => {
       importPngFileEl.click();
@@ -1945,11 +2292,11 @@
         }
       });
     }
-    importPngFileEl.addEventListener('change', () => {
+    importPngFileEl.addEventListener('change', async () => {
       const file = importPngFileEl.files?.[0];
       importPngFileEl.value = '';
       if (!file) return;
-      if (file.size > 4 * 1024 * 1024) {
+      if (file.size > 12 * 1024 * 1024) {
         showToast(t('toastImportTooLarge'), 2600);
         return;
       }
@@ -1965,37 +2312,27 @@
         .replace(/[_-]+/g, ' ')
         .trim();
       const petName = (importPngNameEl?.value.trim() || fallbackName || 'My Pet').slice(0, 32);
-      const reader = new FileReader();
-      reader.onload = async () => {
-        let dataUrl = String(reader.result || '');
-        if (!/^data:image\/(png|webp|jpeg|jpg);base64,/i.test(dataUrl)) {
-          const extMatch = /\.(png|webp|jpe?g)$/i.exec(file.name || '');
-          const commaIdx = dataUrl.indexOf(',');
-          if (extMatch && commaIdx !== -1) {
-            const ext = extMatch[1].toLowerCase() === 'jpg' ? 'jpeg' : extMatch[1].toLowerCase();
-            dataUrl = `data:image/${ext};base64,${dataUrl.slice(commaIdx + 1)}`;
-          }
+      const autoCutout = chkImportCutoutEl ? chkImportCutoutEl.checked : true;
+      btnImportPngEl.disabled = true;
+      try {
+        const dataUrl = await processUploadedPetImage(file, autoCutout);
+        if (dataUrl.length > 5.5 * 1024 * 1024) {
+          showToast(t('toastImportTooLarge'), 2600);
+          return;
         }
-        btnImportPngEl.disabled = true;
-        try {
-          const next = await apiPost('/api/pets/upload', {
-            name: petName,
-            dataUrl,
-            conversationId: convId(),
-          });
-          if (importPngNameEl) importPngNameEl.value = '';
-          applySnapshot(next);
-          showToast(t('toastImportedPng', { name: petName }), 2600);
-        } catch {
-          showToast(t('toastImportFailed'), 2600);
-        } finally {
-          btnImportPngEl.disabled = false;
-        }
-      };
-      reader.onerror = () => {
+        const next = await apiPost('/api/pets/upload', {
+          name: petName,
+          dataUrl,
+          conversationId: convId(),
+        });
+        if (importPngNameEl) importPngNameEl.value = '';
+        applySnapshot(next);
+        showToast(t('toastImportedPng', { name: petName }), 2600);
+      } catch {
         showToast(t('toastImportFailed'), 2600);
-      };
-      reader.readAsDataURL(file);
+      } finally {
+        btnImportPngEl.disabled = false;
+      }
     });
   }
 

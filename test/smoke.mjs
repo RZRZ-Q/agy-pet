@@ -10,7 +10,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +21,25 @@ const ROOT = join(__dirname, '..');
 const tmpData = mkdtempSync(join(tmpdir(), 'agy-pet-test-'));
 // Seed an isolated empty profile so startup skips legacy host-data migration during tests
 writeFileSync(join(tmpData, 'profile.json'), '{}', 'utf8');
+
+// Seed a >150k context transcript to verify exact contextTokens & cacheHitPct & contextLevel parsing
+const ctxConvId = '22222222-3333-4444-5555-666666666666';
+const ctxLogsDir = join(tmpData, 'brain', ctxConvId, '.system_generated', 'logs');
+mkdirSync(ctxLogsDir, { recursive: true });
+writeFileSync(
+  join(ctxLogsDir, 'transcript.jsonl'),
+  [
+    JSON.stringify({ type: 'USER_INPUT', content: 'Refactor module' }),
+    JSON.stringify({
+      type: 'PLANNER_RESPONSE',
+      input_tokens: 18000,
+      cache_read_tokens: 152000,
+      output_tokens: 500,
+      response: 'All done!',
+    }),
+  ].join('\n') + '\n',
+  'utf8'
+);
 
 try {
   // 1. Test lifecycle hook script (PostToolUse + Stop)
@@ -97,6 +116,13 @@ try {
     assert.equal(snap.mood, 'working');
     assert.ok(snap.pets.length >= 4);
     assert.ok(snap.pets.some((p) => p.id === 'builtin:mochi'));
+
+    // Verify >150k context token & cache hit rate telemetry
+    const ctxSnap = await fetch(`${baseUrl}/api/state?conversationId=${ctxConvId}`, { headers }).then((r) => r.json());
+    assert.equal(ctxSnap.stats.contextTokens, 170500);
+    assert.equal(ctxSnap.stats.cacheHitPct, 89);
+    assert.equal(ctxSnap.stats.contextLevel, 'warn');
+    console.log('[PASS] Verified >150k context token & cache-hit telemetry');
 
     // Check Codex pet serving if discovered on host
     const codexPet = snap.pets.find((p) => p.source === 'codex');

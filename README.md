@@ -6,7 +6,7 @@
 
 **Codex-style frameless floating companion, 1-PNG instant animated pet, multi-session monitor & 32-bit pixel Swarm terrarium for Google Antigravity.**
 
-[![Version](https://img.shields.io/badge/version-0.6.0-3b82f6.svg)](plugin.json)
+[![Version](https://img.shields.io/badge/version-0.6.2-3b82f6.svg)](plugin.json)
 [![Platform](https://img.shields.io/badge/Antigravity-Official%20Plugin-10b981.svg)](plugin.json)
 [![Zero Patch](https://img.shields.io/badge/Host%20Patching-Zero-8b5cf6.svg)](#architecture)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b.svg)](LICENSE)
@@ -14,6 +14,10 @@
 English | **[简体中文](./README.zh-CN.md)**
 
 </div>
+
+<p align="center">
+  <img src="assets/demo.gif" width="100%" alt="AGY Pet Live Demo — Floating Pixel Stage, Context Guard & Screen Edge-Peek" />
+</p>
 
 <table>
   <tr>
@@ -42,15 +46,17 @@ English | **[简体中文](./README.zh-CN.md)**
 
 ## ✨ Features
 
-- **🖼️ 1-PNG Instant Animated Companion (Zero Spritesheet Needed)**
-  - Upload **any** single transparent PNG / WebP / JPG (up to 4 MB) straight from the Wardrobe drawer — AGY Pet brings it to life immediately with procedural breathing, parabolic hopping walk, focused work micro-motion, victory bounce, nap squash, error shake, and gentle cursor tilt. Hover any custom card's top-left `×` button to remove it cleanly.
+- **🖼️ 1-PNG Instant Animated Companion (with Auto Background Cutout)**
+  - Upload **any** single PNG / WebP / JPG straight from the Wardrobe drawer — built-in **1-click solid/white background auto-cutout** (border flood-fill + anti-aliased edge de-spill + bottom-flush crop) strips white/solid backgrounds in `<30ms` with zero external dependencies, then brings your character to life with procedural breathing, parabolic hopping walk, work micro-motion, victory bounce, nap squash, error shake, and gentle cursor tilt. Hover any custom card's top-left `×` button to remove it cleanly.
+- **🧹 Smart `>150k` Context Sense & 1-Click `/compact`**
+  - Tracks live conversation context size & prompt-cache hit rate from local `transcript.jsonl` (`input + cache_read + output` tokens). When an idle session crosses `150k` tokens (approaching the prompt-cache latency cliff), a gentle non-intrusive **`🧹 Context 168k · /compact`** pill floats above your companion — click once from either the Floating Overlay or Sidecar to dispatch `/compact` directly.
 - **🎨 4 Handcrafted 32-Bit Pixel-Art Room Scenes & Multi-Agent Swarm**
   - Ships offline with 4 original pixel companions (**Mochi** Calico Cat, **Bibo** Astro-Bot, **Kuro** Shiba Inu, **Pip** Penguin), **4 atmospheric 32-bit pixel rooms** (`Studio` / `Desk` auto light & dark / `Sakura` / `Night`), a live 2-column `<canvas>` pet gallery, physics treats, XP/affinity progression, and flanking mini-pets for active Subagents & `/swarm` workers.
 - **🪟 Codex-Style Frameless Transparent Floating Mode (macOS Native)**
   - Pop out a native borderless, 100% transparent macOS overlay (`NSPanel` + `WKWebView`, ~160 KB zero-dependency Swift binary) that floats cleanly across Spaces or attaches exclusively to the Antigravity window.
   - **Auto-Hide in Fullscreen Apps & Games**: Enabled by default — automatically steps aside whenever another app or game enters true macOS fullscreen and restores cleanly upon exit (toggleable via right-click **`Window & Hotkeys` → `Auto-Hide in Fullscreen Apps`**).
   - **Right-Click Hide + Menu Bar Restore**: Hide the floating pet anytime via right-click **`Hide Pet`** or **`⌃⌥P`** — a subtle pawprint icon appears in your macOS menu bar so you can restore your companion in one click.
-  - **Smooth Continuous Zoom (`60%–165%`) & Zero-TCC Power Controls**: Trackpad pinch-to-zoom, `⌘` + scroll wheel, Wardrobe slider, global Carbon hotkeys (**`⌃⌥P`** show/hide, **`⌃⌥K`** quick compose/reply, **`⌃⌥M`** Mini Capsule Mode), Dynamic-Island **Mini Capsule**, **Screen Edge-Docking Peek**, transparent click-through, and 16-angle cursor gaze tracking.
+  - **Smooth Continuous Zoom (`60%–165%`), Mini Backdrop & Zero-TCC Power Controls**: Optional **Mini Pixel Stage** card right behind the floating pet (synced with Sidecar stages), trackpad pinch-to-zoom, `⌘` + scroll wheel, global Carbon hotkeys (**`⌃⌥P`** show/hide, **`⌃⌥K`** quick compose/reply, **`⌃⌥M`** Mini Capsule Mode), Dynamic-Island **Mini Capsule**, **Side-Tilted Screen Edge-Peek**, transparent click-through, and 16-angle cursor gaze tracking.
 - **📊 Codex-Style Stacked & Expandable Banners + 3-Action Pill Dock**
   - Connects to Antigravity's official `ConversationService` + real-time lifecycle hooks to float stacked session banners right above your pet (`Title` + live activity, swipe-to-dismiss, `+N` indicator) and a 3-action dock below (`[ ✎ | ılı | ∧ ]`).
   - **Proactive Alerts, New Task / Inline Quick Reply & `<5ms` Jump**: Promotes completed, waiting-for-input, errored, or subagent events to the top of the stack; fan out cards upward to jump directly to any session/subagent (`toggleConversation` via SSE + poll-fallback bridge), launch a new background task (`agentapi new-conversation`), or reply inline with full CJK IME support.

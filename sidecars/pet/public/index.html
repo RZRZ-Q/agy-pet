@@ -134,6 +134,13 @@
     <!-- Full-Bleed Interactive Terrarium Canvas -->
     <main class="stage-wrap">
       <canvas id="terrarium" class="terrarium"></canvas>
+      <div id="context-nudge" class="context-nudge hidden" role="status">
+        <button id="btn-context-compact" class="context-nudge-action" type="button">
+          <span class="ctx-broom" aria-hidden="true">🧹</span>
+          <span id="context-nudge-label">168k · /compact</span>
+        </button>
+        <button id="btn-context-dismiss" class="context-nudge-close" type="button" aria-label="Dismiss">×</button>
+      </div>
       <div id="hover-hint" class="hover-hint hidden"></div>
     </main>
 
@@ -181,6 +188,9 @@
           <div class="xp-bar"><div id="xp-fill" class="xp-fill" style="width: 0%"></div></div>
           <span id="xp-text" class="hud-stat muted">0 XP</span>
         </div>
+        <button id="ctx-hud-btn" class="ctx-hud-btn hidden" type="button" aria-label="Context usage">
+          <span id="ctx-hud-text">0k</span>
+        </button>
         <span class="hud-affinity" title="Affinity">
           <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"></path>
@@ -289,6 +299,13 @@
         <div class="hatch-form">
           <input id="import-png-name" type="text" data-i18n-placeholder="importPngNamePlaceholder" placeholder="Companion name (optional)...">
           <input id="import-png-file" type="file" accept="image/png,image/webp,image/jpeg" class="hidden">
+          <label class="toggle-row import-cutout-row" for="chk-import-cutout">
+            <span class="toggle-label" data-i18n="importAutoCutout">Auto-remove solid/white background</span>
+            <span class="mac-switch">
+              <input id="chk-import-cutout" type="checkbox" checked>
+              <span class="mac-switch-track"></span>
+            </span>
+          </label>
           <button id="btn-import-png" class="secondary-btn" type="button">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>

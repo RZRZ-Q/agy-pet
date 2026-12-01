@@ -1,6 +1,6 @@
 {
   "name": "agy-pet-sidecar",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "type": "module",
   "description": "Official AGY Pet sidecar server with Codex pet compatibility, 1-PNG companions, and live subagent/swarm sync"
 }

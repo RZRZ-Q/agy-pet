@@ -401,6 +401,8 @@ function parseTranscriptState(convId) {
   let waitingForUser = false;
   let stepCount = 0;
   let totalOutputTokens = 0;
+  let contextTokens = 0;
+  let cacheHitPct = 0;
   let toolCallsCount = 0;
   let lastUpdatedMs = st.mtimeMs;
   const subagents = new Map(); // subConvId -> { conversationId, role, typeName }
@@ -428,6 +430,13 @@ function parseTranscriptState(convId) {
       }
 
       if (obj.type === 'PLANNER_RESPONSE') {
+        const inTok = typeof obj.input_tokens === 'number' ? obj.input_tokens : 0;
+        const cacheTok = typeof obj.cache_read_tokens === 'number' ? obj.cache_read_tokens : 0;
+        const outTok = typeof obj.output_tokens === 'number' ? obj.output_tokens : 0;
+        if (inTok + cacheTok > 0) {
+          contextTokens = inTok + cacheTok + outTok;
+          cacheHitPct = Math.round((cacheTok / (inTok + cacheTok)) * 100);
+        }
         if (typeof obj.response === 'string' && obj.response.trim()) {
           lastText = obj.response.replace(/\s+/g, ' ').trim().slice(0, 140);
         } else if (typeof obj.content === 'string' && obj.content.trim()) {
@@ -528,6 +537,7 @@ function parseTranscriptState(convId) {
     }
   }
 
+  const contextLevel = contextTokens >= 220000 ? 'high' : (contextTokens >= 150000 ? 'warn' : 'ok');
   const parsed = {
     conversationId: convId,
     mood,
@@ -536,6 +546,9 @@ function parseTranscriptState(convId) {
     waitingForUser,
     stepCount,
     totalOutputTokens,
+    contextTokens,
+    cacheHitPct,
+    contextLevel,
     toolCallsCount,
     updatedAt: lastUpdatedMs,
     subagents: [...subagents.values()].slice(-6),
@@ -794,6 +807,9 @@ async function buildMultiSessionsState(focusConvId, showSubagents = true) {
       mood,
       activity: running || waiting || hasError ? activity : (tr?.lastText || ''),
       lastText: tr?.lastText || '',
+      contextTokens: tr?.contextTokens || 0,
+      cacheHitPct: tr?.cacheHitPct || 0,
+      contextLevel: tr?.contextLevel || 'ok',
       updatedAt,
       isFocused: item.id === focusConvId,
       subagents: showSubagents ? subList : [],
@@ -1055,6 +1071,9 @@ async function buildLiveSnapshot(convId) {
       sessionSteps: transcript?.stepCount || 0,
       sessionTokens: transcript?.totalOutputTokens || 0,
       sessionTools: transcript?.toolCallsCount || 0,
+      contextTokens: transcript?.contextTokens || 0,
+      cacheHitPct: transcript?.cacheHitPct || 0,
+      contextLevel: transcript?.contextLevel || 'ok',
     },
     profile: {
       activePetId: profile.activePetId,
