@@ -123,6 +123,30 @@ try {
       body: JSON.stringify({ action: 'set-scene', scene: 'garden', conversationId: testConvId }),
     }).then((r) => r.json());
     assert.equal(afterScene.profile.scene, 'garden');
+    assert.equal(afterScene.profile.overlayBackdrop, false);
+
+    // Optional compact backdrop in floating overlay mode
+    const afterBgOn = await fetch(`${baseUrl}/api/interact`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ action: 'toggle-overlay-backdrop', enabled: true, conversationId: testConvId }),
+    }).then((r) => r.json());
+    assert.equal(afterBgOn.profile.overlayBackdrop, true);
+
+    const afterBgOff = await fetch(`${baseUrl}/api/interact`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ action: 'toggle-overlay-backdrop', enabled: false, conversationId: testConvId }),
+    }).then((r) => r.json());
+    assert.equal(afterBgOff.profile.overlayBackdrop, false);
+
+    const afterSceneAutoBg = await fetch(`${baseUrl}/api/interact`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ action: 'set-scene', scene: 'night', enableOverlayBackdrop: true, conversationId: testConvId }),
+    }).then((r) => r.json());
+    assert.equal(afterSceneAutoBg.profile.scene, 'night');
+    assert.equal(afterSceneAutoBg.profile.overlayBackdrop, true);
 
     // Continuous size scaling + clamping validation
     const afterScale = await fetch(`${baseUrl}/api/interact`, {

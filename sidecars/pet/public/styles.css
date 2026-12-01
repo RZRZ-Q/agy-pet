@@ -339,7 +339,7 @@ html.overlay-mode .terrarium {
 html.overlay-mode .app {
   justify-content: flex-end;
   align-items: center;
-  padding: 14px 14px 10px;
+  padding: 14px 0 10px;
 }
 
 html.overlay-mode .stage-wrap {
@@ -464,27 +464,19 @@ html.overlay-mode.edge-peeking .overlay-dock {
   transition: opacity 160ms ease;
 }
 
-html.overlay-mode.edge-peeking[data-edge-peek="right"] .stage-wrap {
-  transform: rotate(-10deg) translateX(-8px);
-}
-
-html.overlay-mode.edge-peeking[data-edge-peek="left"] .stage-wrap {
-  transform: rotate(10deg) translateX(8px);
-}
-
 .edge-peek-tab {
   display: none;
 }
 
 html.overlay-mode.edge-peeking .edge-peek-tab {
   position: fixed;
-  bottom: 58px;
+  bottom: 22px;
   z-index: 40;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
-  height: 36px;
+  width: 16px;
+  height: 16px;
   border-radius: 999px;
   border: 1px solid var(--glass-border);
   background: var(--glass-bg-strong);
@@ -492,14 +484,19 @@ html.overlay-mode.edge-peeking .edge-peek-tab {
   -webkit-backdrop-filter: blur(18px) saturate(180%);
   box-shadow: inset 0 0.5px 0 var(--glass-rim), var(--glass-pill-shadow);
   pointer-events: none;
+  transition: opacity 160ms ease;
+}
+
+html.overlay-mode.edge-peeking .edge-peek-tab.idle-dot {
+  opacity: 0;
 }
 
 html.overlay-mode.edge-peeking[data-edge-peek="right"] .edge-peek-tab {
-  left: 6px;
+  left: calc(var(--peek-strip, 84px) - 22px);
 }
 
 html.overlay-mode.edge-peeking[data-edge-peek="left"] .edge-peek-tab {
-  right: 6px;
+  right: calc(var(--peek-strip, 84px) - 22px);
 }
 
 html.overlay-mode .topbar,
@@ -574,6 +571,7 @@ html.overlay-mode .banner-stack {
   left: auto;
   right: auto;
   width: 100%;
+  padding: 0 14px;
   flex: 0 1 auto;
   min-height: 0;
   margin-bottom: -4px;
@@ -1817,6 +1815,10 @@ html.overlay-mode .overlay-dock {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.stage-toggle-row {
+  margin-top: 8px;
 }
 
 .toggle-row {

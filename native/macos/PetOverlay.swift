@@ -127,6 +127,8 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 
     private var pets: [PetMenuItemInfo] = []
     private var activePetId: String = ""
+    private var currentScene: String = "minimal"
+    private var overlayBackdrop: Bool = false
     private var showSubagents: Bool = true
     private var hasCompanions: Bool = false
     private var expanded: Bool = false
@@ -135,6 +137,7 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var fullscreenHidden: Bool = false
     private var hasUrgentAlert: Bool = false
     private var edgePeekRevealed: Bool = true
+    private var edgePeekTuckGraceUntil: Date = .distantPast
     private var inputFocused: Bool = false
     private var interactiveRects: [CGRect] = [CGRect(x: 35, y: 30, width: 165, height: 220)]
 
@@ -280,6 +283,10 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         let scStr = String(format: "%.2f", Double(currentScale()))
         urlStr += "\(sep)size=\(prefs.size)&scale=\(scStr)"
         if miniMode { urlStr += "&mini=1" }
+        if prefs.attachMode == "desktop", let side = prefs.edgePeek {
+            let strip = Int(edgePeekVisibleStrip().rounded())
+            urlStr += "&edgePeek=\(side)&peekStrip=\(strip)"
+        }
         if let url = URL(string: urlStr) {
             webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10))
         }
@@ -288,6 +295,9 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             let tucked = edgePeekOrigin(for: side, size: initSize, revealed: false)
             panel.setFrameOrigin(tucked)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                self?.pushEdgePeekToJs()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.95) { [weak self] in
                 self?.pushEdgePeekToJs()
             }
         }
@@ -557,6 +567,13 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             ?? NSScreen.screens[0]
     }
 
+    private func edgePeekVisibleStrip() -> CGFloat {
+        if miniMode { return 48 }
+        let sc = currentScale()
+        let base: CGFloat = hasUrgentAlert ? 96 : 84
+        return (base * min(1.35, max(0.75, sc))).rounded()
+    }
+
     private func edgePeekOrigin(for side: String, size: NSSize, revealed: Bool) -> NSPoint {
         let cur = panel?.frame ?? NSRect(x: prefs.desktopX ?? 0, y: prefs.desktopY ?? 80, width: size.width, height: size.height)
         let scr = activeScreen(for: cur)
@@ -566,7 +583,7 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         if revealed {
             x = (side == "left") ? (vf.minX + 10) : (vf.maxX - size.width - 10)
         } else {
-            let visibleStrip: CGFloat = miniMode ? 46 : (hasUrgentAlert ? 78 : 58)
+            let visibleStrip = edgePeekVisibleStrip()
             x = (side == "left") ? (vf.minX - size.width + visibleStrip) : (vf.maxX - visibleStrip)
         }
         return NSPoint(x: x.rounded(), y: y.rounded())
@@ -575,7 +592,8 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private func pushEdgePeekToJs() {
         let side = prefs.edgePeek ?? ""
         let rev = edgePeekRevealed ? "true" : "false"
-        webView?.evaluateJavaScript("window.__petOverlay && window.__petOverlay.setEdgePeek('\(side)', \(rev))", completionHandler: nil)
+        let strip = Int(edgePeekVisibleStrip().rounded())
+        webView?.evaluateJavaScript("window.__petOverlay && window.__petOverlay.setEdgePeek('\(side)', \(rev), \(strip))", completionHandler: nil)
     }
 
     private func applyEdgePeekPosition(animated: Bool) {
@@ -608,6 +626,7 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         if side != nil {
             prefs.attachMode = "desktop"
             edgePeekRevealed = false
+            edgePeekTuckGraceUntil = Date().addingTimeInterval(0.75)
             savePrefs()
             applyEdgePeekPosition(animated: true)
             prefs.desktopY = Double(panel.frame.origin.y)
@@ -928,6 +947,9 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             }
             resizeGraceUntil = Date().addingTimeInterval(0.32)
             panel.setFrame(nextRect, display: true)
+            if prefs.attachMode == "desktop", prefs.edgePeek != nil {
+                pushEdgePeekToJs()
+            }
             let syncJs = "window.__petOverlay && window.__petOverlay.syncBounds && window.__petOverlay.syncBounds()"
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
                 self?.webView.evaluateJavaScript(syncJs, completionHandler: nil)
@@ -1040,11 +1062,18 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         let localY = frame.maxY - mouse.y // CSS top-left coordinates
 
         // Edge-Docking Peek hover-to-slide-out & auto-tuck
+        let tuckedStageBand: NSRect = {
+            if miniMode { return frame.insetBy(dx: -8, dy: -6) }
+            let bandH = min(frame.height, (56.0 + 166.0 * currentScale()).rounded())
+            return NSRect(x: frame.minX - 6, y: frame.minY - 4, width: frame.width + 12, height: bandH + 10)
+        }()
         if prefs.attachMode == "desktop", prefs.edgePeek != nil, !isDragging && !possibleDrag {
-            let hoverZone = frame.insetBy(dx: -8, dy: -6)
+            let hoverZone = edgePeekRevealed ? frame.insetBy(dx: -8, dy: -6) : tuckedStageBand
             if hoverZone.contains(mouse) {
                 if !edgePeekRevealed {
-                    setEdgePeekRevealed(true, animated: true)
+                    if Date() >= edgePeekTuckGraceUntil {
+                        setEdgePeekRevealed(true, animated: true)
+                    }
                 } else {
                     edgeTuckTimer?.invalidate()
                     edgeTuckTimer = nil
@@ -1062,7 +1091,7 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             }
         }
 
-        let tuckedEdgeHover = (prefs.edgePeek != nil && !edgePeekRevealed && frame.contains(mouse))
+        let tuckedEdgeHover = (prefs.edgePeek != nil && !edgePeekRevealed && tuckedStageBand.contains(mouse))
         if isDragging || possibleDrag || menuOpen || inputFocused || tuckedEdgeHover || (expanded && Date() < resizeGraceUntil && frame.contains(mouse)) {
             if panel.ignoresMouseEvents { panel.ignoresMouseEvents = false }
         } else {
@@ -1155,6 +1184,8 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 }
             }
             if let id = body["activePetId"] as? String { activePetId = id }
+            if let sc = body["scene"] as? String, !sc.isEmpty { currentScene = sc }
+            if let bg = body["overlayBackdrop"] as? Bool { overlayBackdrop = bg }
             if let sub = body["showSubagents"] as? Bool { showSubagents = sub }
             if let hc = body["hasCompanions"] as? Bool {
                 if hasCompanions != hc {
@@ -1260,6 +1291,35 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         }
         petMenuItem.submenu = petSub
         menu.addItem(petMenuItem)
+
+        let stageMenuItem = NSMenuItem(title: t("背景舞台", "Backdrop Stage"), action: nil, keyEquivalent: "")
+        stageMenuItem.image = sfIcon("photo.on.rectangle.angled") ?? sfIcon("photo")
+        let stageSub = NSMenu()
+
+        let bgToggle = NSMenuItem(
+            title: t("显示迷你背景", "Show Mini Backdrop"),
+            action: #selector(menuToggleOverlayBackdrop),
+            keyEquivalent: ""
+        )
+        bgToggle.target = self
+        bgToggle.state = overlayBackdrop ? .on : .off
+        stageSub.addItem(bgToggle)
+        stageSub.addItem(.separator())
+
+        for (sceneKey, zhLbl, enLbl) in [
+            ("minimal", "极简 Studio", "Studio"),
+            ("desk", "书桌 Desk", "Desk"),
+            ("garden", "樱花 Sakura", "Sakura"),
+            ("night", "夜空 Night", "Night"),
+        ] {
+            let mi = NSMenuItem(title: t(zhLbl, enLbl), action: #selector(menuSelectScene(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = sceneKey
+            mi.state = (currentScene == sceneKey) ? .on : .off
+            stageSub.addItem(mi)
+        }
+        stageMenuItem.submenu = stageSub
+        menu.addItem(stageMenuItem)
 
         let pct = Int((Double(currentScale()) * 100.0).rounded())
         let sizeMenuItem = NSMenuItem(title: t("尺寸缩放 (\(pct)%)", "Scale (\(pct)%)"), action: nil, keyEquivalent: "")
@@ -1491,6 +1551,24 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         }
         savePrefs()
         tickWindowAnchor()
+    }
+
+    @objc private func menuToggleOverlayBackdrop() {
+        let next = !overlayBackdrop
+        overlayBackdrop = next
+        webView.evaluateJavaScript("window.__petOverlay && window.__petOverlay.toggleOverlayBackdrop(\(next ? "true" : "false"))", completionHandler: nil)
+    }
+
+    @objc private func menuSelectScene(_ sender: NSMenuItem) {
+        guard let sceneKey = sender.representedObject as? String else { return }
+        currentScene = sceneKey
+        let autoEnable = !overlayBackdrop
+        if autoEnable { overlayBackdrop = true }
+        if let json = try? JSONSerialization.data(withJSONObject: [sceneKey]),
+           let arrStr = String(data: json, encoding: .utf8) {
+            let js = "window.__petOverlay && window.__petOverlay.setScene(\(arrStr)[0], \(autoEnable ? "true" : "false"))"
+            webView.evaluateJavaScript(js, completionHandler: nil)
+        }
     }
 
     @objc private func menuToggleSubagents() {

@@ -69,6 +69,7 @@
   const scaleSliderEl = $('scale-slider');
   const scaleValueEl = $('scale-value');
   const btnScaleResetEl = $('btn-scale-reset');
+  const chkOverlayBackdrop = $('chk-overlay-backdrop');
   const chkSubagents = $('chk-subagents');
   const btnDemoSwarm = $('btn-demo-swarm');
   const btnOverlay = $('btn-overlay');
@@ -113,6 +114,7 @@
   let miniDragMoved = false;
   let edgePeekSide = '';
   let edgePeekRevealed = true;
+  let edgePeekStrip = 84;
 
   // Per-session dismissal & optimistic reply maps
   const dismissedBySession = new Map(); // sessionId -> updatedAt at dismissal
@@ -1518,18 +1520,23 @@
     setTimeout(resync, 90);
   }
 
-  function setEdgePeekState(side, revealed) {
+  function setEdgePeekState(side, revealed, strip) {
     if (!isOverlay) return;
     edgePeekSide = side || '';
     edgePeekRevealed = revealed !== false;
+    if (Number.isFinite(Number(strip)) && Number(strip) > 30) {
+      edgePeekStrip = Math.round(Number(strip));
+    }
     const tucked = Boolean(edgePeekSide) && !edgePeekRevealed;
     document.documentElement.classList.toggle('edge-peeking', tucked);
+    document.documentElement.style.setProperty('--peek-strip', `${edgePeekStrip}px`);
     if (edgePeekSide) {
       document.documentElement.dataset.edgePeek = edgePeekSide;
     } else {
       delete document.documentElement.dataset.edgePeek;
     }
     edgePeekTabEl?.classList.toggle('hidden', !tucked);
+    terrarium.setEdgePeek(edgePeekSide, tucked, edgePeekStrip);
     if (edgePeekSide && edgePeekRevealed && !miniMode) {
       terrarium.triggerTransient('waving', 1.1, '');
     }
@@ -1559,6 +1566,7 @@
     const alertKind = activeAlert?.kind || (sum.waiting > 0 ? 'waiting' : (sum.running > 0 ? 'running' : 'idle'));
     if (miniDotEl) miniDotEl.className = `pill-dot ${alertKind}`;
     if (edgePeekDotEl) edgePeekDotEl.className = `pill-dot ${alertKind}`;
+    if (edgePeekTabEl) edgePeekTabEl.classList.toggle('idle-dot', alertKind === 'idle');
     miniCapsuleEl.classList.toggle('alert-waiting', alertKind === 'waiting');
     miniCapsuleEl.classList.toggle('alert-error', alertKind === 'error');
     miniCapsuleEl.classList.toggle('alert-completed', alertKind === 'completed');
@@ -1592,6 +1600,25 @@
     }
     const rects = [];
     const cRect = canvasEl.getBoundingClientRect();
+    if (edgePeekSide && !edgePeekRevealed) {
+      const strip = Math.max(54, Math.min(window.innerWidth, edgePeekStrip || 84));
+      rects.push({
+        x: edgePeekSide === 'right' ? 0 : Math.max(0, Math.round(window.innerWidth - strip)),
+        y: Math.max(0, Math.round(cRect.top - 4)),
+        w: Math.round(strip),
+        h: Math.round(cRect.height + 16),
+      });
+      return rects;
+    }
+    const bgRect = terrarium.getOverlayBackdropRect();
+    if (bgRect) {
+      rects.push({
+        x: Math.round(cRect.left + bgRect.x - 4),
+        y: Math.round(cRect.top + bgRect.y - 4),
+        w: Math.round(bgRect.w + 8),
+        h: Math.round(bgRect.h + 8),
+      });
+    }
     const hb = terrarium.getMainHitbox();
     rects.push({
       x: Math.round(cRect.left + hb.x - 8),
@@ -1738,9 +1765,13 @@
       applyPetScale(profileScale, { notifyNative: isOverlay });
     }
 
+    const overlayBackdropOn = Boolean(snap.profile?.overlayBackdrop);
+    terrarium.setOverlayBackdrop(overlayBackdropOn);
+
     document.querySelectorAll('.seg-btn[data-scene]').forEach((b) => {
       b.classList.toggle('active', b.dataset.scene === effectiveScene);
     });
+    if (chkOverlayBackdrop) chkOverlayBackdrop.checked = overlayBackdropOn;
     chkSubagents.checked = snap.profile?.showSubagents !== false;
     if (!drawerEl.classList.contains('hidden')) {
       renderPetGrid(snap);
@@ -1748,6 +1779,8 @@
 
     syncNativeBounds({
       activePetId: effectivePetId,
+      scene: effectiveScene,
+      overlayBackdrop: overlayBackdropOn,
       showSubagents: snap.profile?.showSubagents !== false,
       hasCompanions: companions.length > 0,
       pets: (snap.pets || []).map((p) => ({
@@ -1826,6 +1859,12 @@
         applySnapshot(await apiPost('/api/interact', { action: 'set-scene', scene: b.dataset.scene, conversationId: convId() }));
       } catch {}
     });
+  });
+
+  chkOverlayBackdrop?.addEventListener('change', async () => {
+    try {
+      applySnapshot(await apiPost('/api/interact', { action: 'toggle-overlay-backdrop', enabled: chkOverlayBackdrop.checked, conversationId: convId() }));
+    } catch {}
   });
 
   scaleSliderEl?.addEventListener('input', () => {
@@ -2011,6 +2050,11 @@
     if (initialMini) {
       setMiniMode(true, { notifyNative: false });
     }
+    const initialEdgePeek = urlParams.get('edgePeek') || '';
+    const initialPeekStrip = Number(urlParams.get('peekStrip') || 84);
+    if (initialEdgePeek === 'left' || initialEdgePeek === 'right') {
+      setEdgePeekState(initialEdgePeek, false, initialPeekStrip);
+    }
 
     window.__petOverlay = {
       setGlobalPointer(x, y) {
@@ -2031,8 +2075,8 @@
       setMiniMode(on) {
         setMiniMode(Boolean(on), { notifyNative: false });
       },
-      setEdgePeek(side, revealed) {
-        setEdgePeekState(side, revealed);
+      setEdgePeek(side, revealed, strip) {
+        setEdgePeekState(side, revealed, strip);
       },
       openQuickCompose() {
         openQuickCompose();
@@ -2062,6 +2106,18 @@
       async selectPet(petId) {
         try {
           applySnapshot(await apiPost('/api/interact', { action: 'select-pet', petId, conversationId: convId() }));
+        } catch {}
+      },
+      async toggleOverlayBackdrop(enabled) {
+        try {
+          applySnapshot(await apiPost('/api/interact', { action: 'toggle-overlay-backdrop', enabled: Boolean(enabled), conversationId: convId() }));
+        } catch {}
+      },
+      async setScene(scene, enableBackdrop = false) {
+        try {
+          const payload = { action: 'set-scene', scene, conversationId: convId() };
+          if (enableBackdrop) payload.enableOverlayBackdrop = true;
+          applySnapshot(await apiPost('/api/interact', payload));
         } catch {}
       },
       async toggleSubagents(enabled) {

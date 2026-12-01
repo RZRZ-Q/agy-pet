@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "agy-pet",
   "displayName": "AGY Pet",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "license": "MIT",
   "description": "Official zero-patch desktop companion & Codex-style transparent floating pet for Google Antigravity — 1-PNG instant animated companions, full Codex Pets (v1/v2 & 16-angle gaze) compatibility, 4 pixel-art stages, macOS frameless overlay with fullscreen auto-hide, multi-session banners & clickable subagent swarms.",
   "logo": "assets/logo.svg",

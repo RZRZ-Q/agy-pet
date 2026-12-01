@@ -198,6 +198,7 @@ function readProfile() {
     petsGiven: 0,
     soundEnabled: false,
     showSubagents: true,
+    overlayBackdrop: false,
     petScale: 1.0,
     seenStepCount: {},
   };
@@ -1058,6 +1059,7 @@ async function buildLiveSnapshot(convId) {
     profile: {
       activePetId: profile.activePetId,
       scene: profile.scene || 'minimal',
+      overlayBackdrop: Boolean(profile.overlayBackdrop),
       showSubagents: profile.showSubagents !== false,
       soundEnabled: Boolean(profile.soundEnabled),
       petScale: Math.min(1.65, Math.max(0.6, Number(profile.petScale) || 1.0)),
@@ -1681,6 +1683,11 @@ const server = createServer(async (req, res) => {
         profile.activePetId = data.petId;
       } else if (action === 'set-scene' && ['minimal', 'desk', 'garden', 'night'].includes(data.scene)) {
         profile.scene = data.scene;
+        if (typeof data.enableOverlayBackdrop === 'boolean') {
+          profile.overlayBackdrop = data.enableOverlayBackdrop;
+        }
+      } else if (action === 'toggle-overlay-backdrop') {
+        profile.overlayBackdrop = Boolean(data.enabled);
       } else if (action === 'toggle-subagents') {
         profile.showSubagents = Boolean(data.enabled);
       } else if (action === 'toggle-sound') {

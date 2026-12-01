@@ -45,6 +45,8 @@
       this.scene = 'minimal';
       this.overlayMode = false;
       this.overlaySize = 'medium';
+      this.overlayBackdrop = false;
+      this.edgePeek = { side: '', tucked: false, strip: 84, progress: 0 };
       this.petScale = 1.0;
       this.hostBg = '';
       this.suppressActivityBubble = false;
@@ -309,6 +311,35 @@
     #hitTestMain(px, py) {
       const hb = this.getMainHitbox();
       return px >= hb.x && px <= hb.x + hb.w && py >= hb.y && py <= hb.y + hb.h;
+    }
+
+    getOverlayBackdropRect() {
+      if (!this.overlayMode || !this.overlayBackdrop) return null;
+      const sc = this.petScale || 1.0;
+      const hasComps = this.#visibleCompanions().length > 0;
+      const fy = this.mainFootY();
+      const cardW = Math.min(this.width - 18, Math.round((hasComps ? 274 : 204) * sc));
+      const cardH = Math.min(this.height - 8, Math.round(136 * sc));
+      const x = Math.round((this.width - cardW) * 0.5);
+      const bottom = Math.min(this.height - 4, fy + Math.round(6 * sc));
+      const y = Math.max(4, bottom - cardH);
+      const r = Math.round(Math.min(20, Math.max(12, 16 * sc)));
+      return { x, y, w: cardW, h: Math.max(40, bottom - y), r };
+    }
+
+    setOverlayBackdrop(enabled) {
+      this.overlayBackdrop = Boolean(enabled);
+    }
+
+    setEdgePeek(side, tucked, strip = 84) {
+      this.edgePeek.side = side === 'left' || side === 'right' ? side : '';
+      this.edgePeek.tucked = Boolean(this.edgePeek.side && tucked);
+      if (Number.isFinite(Number(strip)) && Number(strip) > 30) {
+        this.edgePeek.strip = Number(strip);
+      }
+      if (!this.edgePeek.side) {
+        this.edgePeek.progress = 0;
+      }
     }
 
     #companionSlotLayout(index) {
@@ -688,6 +719,15 @@
       const fy = this.mainFootY();
       this.main.y = fy;
 
+      // Smoothly interpolate edge-peek tucked progress (0 = standing upright, 1 = peeking sideways from edge)
+      const targetPeek = (this.overlayMode && this.edgePeek.side && this.edgePeek.tucked) ? 1 : 0;
+      const diffPeek = targetPeek - this.edgePeek.progress;
+      if (Math.abs(diffPeek) < 0.004) {
+        this.edgePeek.progress = targetPeek;
+      } else {
+        this.edgePeek.progress += diffPeek * Math.min(1, dt * 11);
+      }
+
       // 1. Update bouncing treats
       for (const tr of this.treats) {
         tr.vy += 420 * dt;
@@ -820,10 +860,7 @@
       return rec.ready && !rec.failed && rec.img.naturalWidth > 0 ? rec.img : null;
     }
 
-    #drawPixelArtScene(ctx, img, sceneKey) {
-      const w = this.width;
-      const h = this.height;
-      const fy = this.floorY();
+    #drawPixelArtScene(ctx, img, sceneKey, w = this.width, h = this.height, fy = this.floorY()) {
       const imgRatio = img.naturalWidth / Math.max(1, img.naturalHeight);
       const canvasRatio = w / Math.max(1, h);
 
@@ -934,10 +971,7 @@
     // Curated Atmospheric Backdrops (Studio / Desk / Sakura / Night)
     // Scales gracefully from narrow 280px sidebars to full-width 1000px+ panes
     // -----------------------------------------------------------------------
-    #renderBackdrop(ctx) {
-      const w = this.width;
-      const h = this.height;
-      const fy = this.floorY();
+    #renderBackdrop(ctx, w = this.width, h = this.height, fy = this.floorY()) {
       const s = Math.min(1.85, Math.max(0.68, Math.min(w / 480, h / 360)));
 
       // Use high-detail Nano Banana pixel-art backgrounds for desk / garden / night
@@ -952,7 +986,7 @@
       if (artKey) {
         const artImg = this.#getSceneArtImage(artKey);
         if (artImg) {
-          this.#drawPixelArtScene(ctx, artImg, artKey);
+          this.#drawPixelArtScene(ctx, artImg, artKey, w, h, fy);
           return;
         }
       }
@@ -1974,6 +2008,69 @@
       return y - drawH + hopY;
     }
 
+    #roundedRectPath(ctx, x, y, w, h, r) {
+      const rr = Math.min(r, w / 2, h / 2);
+      ctx.beginPath();
+      ctx.moveTo(x + rr, y);
+      ctx.lineTo(x + w - rr, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+      ctx.lineTo(x + w, y + h - rr);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+      ctx.lineTo(x + rr, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+      ctx.lineTo(x, y + rr);
+      ctx.quadraticCurveTo(x, y, x + rr, y);
+      ctx.closePath();
+    }
+
+    #renderOverlayBackdrop(ctx) {
+      const rect = this.getOverlayBackdropRect();
+      if (!rect) return;
+      const peekFade = this.edgePeek.side ? Math.max(0, 1 - this.edgePeek.progress * 1.45) : 1;
+      if (peekFade <= 0.02) return;
+
+      const { x, y, w, h, r } = rect;
+      const cardFy = Math.round(h * 0.78);
+
+      // 1. Soft floating card drop shadow beneath the miniature diorama
+      ctx.save();
+      ctx.globalAlpha = peekFade;
+      ctx.shadowColor = this.isDark ? 'rgba(0, 0, 0, 0.44)' : 'rgba(15, 23, 42, 0.22)';
+      ctx.shadowBlur = 14;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 5;
+      ctx.fillStyle = this.isDark ? '#14151b' : '#f4f6fa';
+      this.#roundedRectPath(ctx, x, y, w, h, r);
+      ctx.fill();
+      ctx.restore();
+
+      // 2. Clipped miniature scene (identical to sidecar: Studio / Desk / Sakura / Night)
+      ctx.save();
+      ctx.globalAlpha = peekFade;
+      this.#roundedRectPath(ctx, x, y, w, h, r);
+      ctx.clip();
+      ctx.translate(x, y);
+      this.#renderBackdrop(ctx, w, h, cardFy);
+      ctx.restore();
+
+      // 3. Crisp specular glass hairline rim matching Codex banners & dock
+      ctx.save();
+      ctx.globalAlpha = peekFade;
+      this.#roundedRectPath(ctx, x + 0.5, y + 0.5, w - 1, h - 1, Math.max(4, r - 0.5));
+      ctx.strokeStyle = this.isDark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(15, 23, 42, 0.14)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // Subtle inner top specular glint
+      const glint = ctx.createLinearGradient(x, y, x, y + 18);
+      glint.addColorStop(0, this.isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255, 255, 255, 0.55)');
+      glint.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.strokeStyle = glint;
+      this.#roundedRectPath(ctx, x + 1.5, y + 1.5, w - 3, h - 3, Math.max(3, r - 1.5));
+      ctx.stroke();
+      ctx.restore();
+    }
+
     #renderMainPet(ctx) {
       const fy = this.mainFootY();
       const baseMood = this.effectiveMainMood();
@@ -1983,44 +2080,107 @@
 
       const petMeta = this.petsById.get(this.main.petId);
       const scale = this.mainScale();
-      const shadowRx = petMeta?.kind === 'spritesheet'
-        ? Math.round(46 * scale)
-        : petMeta?.kind === 'single_image'
-          ? Math.round(38 * scale)
-          : Math.round(26 * scale);
-      this.#drawShadow(ctx, this.main.x, fy, Math.max(20, shadowRx));
+      const sheet = petMeta?.kind === 'spritesheet' ? this.spriteCache.get(petMeta.id) : null;
 
-      let topY = fy - 76;
+      // Compute smooth edge-peek side-tilting head geometry (0 = normal center, 1 = peeking head out of bezel)
+      const peekSide = this.overlayMode ? this.edgePeek.side : '';
+      const rawPeek = peekSide ? this.edgePeek.progress : 0;
+      const peekEase = rawPeek * rawPeek * (3 - 2 * rawPeek);
+
+      let drawX = this.main.x;
+      let drawY = fy;
+      let peekRot = 0;
+      let effectiveFacing = this.main.facing;
+      let headAnchorX = this.main.x;
+      let headAnchorY = fy - 86;
+
+      if (peekEase > 0.005 && peekSide) {
+        const isRight = peekSide === 'right';
+        const topTrim = sheet?.contentTopFrac ?? 0.13;
+        const petH = petMeta?.kind === 'spritesheet'
+          ? 208 * scale * (1 - topTrim)
+          : petMeta?.kind === 'single_image'
+            ? 136 * scale
+            : 74 * scale;
+        const headH = petMeta?.kind === 'spritesheet'
+          ? petH * 0.70
+          : petMeta?.kind === 'single_image'
+            ? petH * 0.66
+            : petH * 0.64;
+        const baseTilt = petMeta?.kind === 'spritesheet' || petMeta?.kind === 'single_image' ? 0.54 : 0.66;
+        const sway = Math.sin(this.timeSec * 2.1) * 0.04;
+        const dir = isRight ? -1 : 1;
+        const strip = Math.max(54, Math.min(this.width * 0.46, this.edgePeek.strip || 84));
+        const headDepth = Math.min(strip * 0.54, Math.max(30, petH * 0.34));
+        const sinT = Math.sin(baseTilt);
+        const peekX = isRight
+          ? (strip - headDepth) + headH * sinT
+          : (this.width - strip + headDepth) - headH * sinT;
+        const peekY = fy - Math.round(6 * (this.petScale || 1));
+
+        drawX = this.main.x + (peekX - this.main.x) * peekEase;
+        drawY = fy + (peekY - fy) * peekEase;
+        peekRot = dir * (baseTilt + sway) * peekEase;
+        if (peekEase > 0.35) {
+          effectiveFacing = isRight ? -1 : 1;
+        }
+        headAnchorX = drawX + Math.sin(peekRot) * headH;
+        headAnchorY = drawY - Math.cos(peekRot) * headH;
+      }
+
+      const shadowAlpha = Math.max(0, 1 - peekEase * 1.4);
+      if (shadowAlpha > 0.02) {
+        const shadowRx = petMeta?.kind === 'spritesheet'
+          ? Math.round(46 * scale)
+          : petMeta?.kind === 'single_image'
+            ? Math.round(38 * scale)
+            : Math.round(26 * scale);
+        ctx.save();
+        ctx.globalAlpha = shadowAlpha;
+        this.#drawShadow(ctx, this.main.x, fy, Math.max(20, shadowRx));
+        ctx.restore();
+      }
+
+      let topY = drawY - 76;
+
+      ctx.save();
+      ctx.translate(drawX, drawY);
+      if (Math.abs(peekRot) > 0.001) {
+        ctx.rotate(peekRot);
+      }
 
       if (petMeta?.kind === 'single_image') {
         const rec = this.singleImageCache.get(petMeta.id);
         if (rec && rec.loaded && !rec.error && rec.img.naturalWidth > 0) {
-          topY = this.#drawSingleImagePet(ctx, rec.img, {
-            x: this.main.x,
-            y: fy,
+          const relTop = this.#drawSingleImagePet(ctx, rec.img, {
+            x: 0,
+            y: 0,
             scale,
-            state: animState,
-            facing: this.main.facing,
+            state: peekEase > 0.5 ? 'idle' : animState,
+            facing: effectiveFacing,
             timeSec: this.timeSec,
           });
+          topY = drawY + relTop;
         } else {
           drawProceduralPet(ctx, {
             species: 'cat',
-            x: this.main.x,
-            y: fy,
+            x: 0,
+            y: 0,
             scale: 1,
-            state: animState,
-            facing: this.main.facing,
+            state: peekEase > 0.5 ? 'idle' : animState,
+            facing: effectiveFacing,
             timeSec: this.timeSec,
           });
         }
       } else if (petMeta?.kind === 'spritesheet') {
-        const sheet = this.spriteCache.get(petMeta.id);
         let gazeAngle = null;
+        const effectiveAnim = peekEase > 0.5 ? 'idle' : animState;
         const gazeFresh = (this.timeSec - this.pointer.lastMoveSec) < (this.pointer.inside ? 1.8 : 1.35);
-        if (animState === 'idle' && gazeFresh && (this.pointer.inside || this.pointer.globalActive)) {
-          const anchorX = this.main.x;
-          const anchorY = fy - 208 * scale * (1 - (petMeta.gazeAnchor?.y ?? 0.3));
+        if (effectiveAnim === 'idle' && gazeFresh && (this.pointer.inside || this.pointer.globalActive)) {
+          const anchorX = peekEase > 0.1 ? headAnchorX : this.main.x;
+          const anchorY = peekEase > 0.1
+            ? headAnchorY
+            : (fy - 208 * scale * (1 - (petMeta.gazeAnchor?.y ?? 0.3)));
           const dx = this.pointer.x - anchorX;
           const dy = this.pointer.y - anchorY;
           if (Math.hypot(dx, dy) > 22) {
@@ -2053,49 +2213,56 @@
               gazeAngle = chosenIdx * sector - Math.PI / 2;
             }
           }
+        } else if (peekEase > 0.45 && sheet?.hasGazeRows) {
+          // Gently glance inward into the desktop while peeking out from the screen edge
+          gazeAngle = peekSide === 'right' ? Math.PI : 0;
         } else if (!gazeFresh) {
           this.pointer.lastGazeIdx = -1;
         }
         const drawn = sheet?.draw(ctx, {
-          x: this.main.x,
-          y: fy,
+          x: 0,
+          y: 0,
           scale,
-          state: animState,
+          state: effectiveAnim,
           timeSec: this.timeSec,
           gazeAngle,
         });
         const topTrim = sheet?.contentTopFrac ?? 0.13;
-        topY = fy - 208 * scale * (1 - topTrim);
+        topY = drawY - 208 * scale * (1 - topTrim);
         if (!drawn) {
           drawProceduralPet(ctx, {
             species: 'cat',
-            x: this.main.x,
-            y: fy,
+            x: 0,
+            y: 0,
             scale: 1,
-            state: animState,
-            facing: this.main.facing,
+            state: effectiveAnim,
+            facing: effectiveFacing,
             timeSec: this.timeSec,
           });
         }
       } else {
         drawProceduralPet(ctx, {
           species: petMeta?.species || 'cat',
-          x: this.main.x,
-          y: fy,
+          x: 0,
+          y: 0,
           scale,
-          state: animState,
-          facing: this.main.facing,
+          state: peekEase > 0.5 ? 'idle' : animState,
+          facing: effectiveFacing,
           timeSec: this.timeSec,
         });
-        topY = fy - 68 * scale;
+        topY = drawY - 68 * scale;
       }
 
-      // Speech bubble (skip redundant live activity bubble when Codex banner is visible above pet)
+      ctx.restore();
+
+      // Speech bubble (skip when tucked into edge-peek or when Codex banner is visible above pet)
       let bubble = '';
-      if (this.main.bubbleText && this.timeSec < this.main.bubbleUntil) {
-        bubble = this.main.bubbleText;
-      } else if (!this.suppressActivityBubble && this.main.activity && baseMood !== 'idle') {
-        bubble = this.main.activity;
+      if (peekEase < 0.25) {
+        if (this.main.bubbleText && this.timeSec < this.main.bubbleUntil) {
+          bubble = this.main.bubbleText;
+        } else if (!this.suppressActivityBubble && this.main.activity && baseMood !== 'idle') {
+          bubble = this.main.activity;
+        }
       }
       if (bubble) {
         this.#drawBubble(ctx, this.main.x, topY, bubble);
@@ -2111,14 +2278,20 @@
 
       if (this.overlayMode) {
         ctx.clearRect(0, 0, this.width, this.height);
+        if (this.overlayBackdrop) {
+          this.#renderOverlayBackdrop(ctx);
+        }
       } else {
         this.#renderBackdrop(ctx);
       }
 
-      // Render subagent / swarm companion pets in depth-sorted background row
-      const visComps = [...this.#visibleCompanions()].sort((a, b) => (a.yOff ?? 8) - (b.yOff ?? 8));
-      for (const c of visComps) {
-        this.#renderCompanion(ctx, c);
+      // Render subagent / swarm companion pets in depth-sorted background row (hidden while edge-peeking)
+      const hideForPeek = this.overlayMode && this.edgePeek.side && this.edgePeek.progress > 0.25;
+      if (!hideForPeek) {
+        const visComps = [...this.#visibleCompanions()].sort((a, b) => (a.yOff ?? 8) - (b.yOff ?? 8));
+        for (const c of visComps) {
+          this.#renderCompanion(ctx, c);
+        }
       }
 
       // Render bouncing treats with dynamic ground shadows
