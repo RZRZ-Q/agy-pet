@@ -69,6 +69,7 @@ final class FloatingPetPanel: NSPanel {
 // ---------------------------------------------------------------------------
 protocol PetWebViewMenuDelegate: AnyObject {
     func petWebViewRequestContextMenu(with event: NSEvent)
+    func petWebViewPopulateContextMenu(_ menu: NSMenu)
     func petWebViewDidZoom(deltaScale: CGFloat)
 }
 
@@ -82,8 +83,15 @@ final class TransparentPetWebView: WKWebView {
         menuDelegate?.petWebViewRequestContextMenu(with: event)
     }
 
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = NSMenu()
+        menuDelegate?.petWebViewPopulateContextMenu(menu)
+        return menu
+    }
+
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         menu.removeAllItems()
+        menuDelegate?.petWebViewPopulateContextMenu(menu)
     }
 
     override func magnify(with event: NSEvent) {
@@ -151,6 +159,7 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var globalMouseMonitor: Any?
     private var hotKeyHandlerRef: EventHandlerRef?
     private var hotKeyRefs: [EventHotKeyRef?] = []
+    private var hiddenStatusItem: NSStatusItem? = nil
 
     init(baseUrl: String, dataDir: String, parentPid: Int32, isChinese: Bool) {
         self.baseUrl = baseUrl
@@ -288,9 +297,24 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             registerGlobalHotKeys()
         }
 
-        // Local monitor for smooth window drag initiated only from pet canvas or mini capsule
-        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self] event in
-            self?.handleMonitoredMouse(event)
+        // Local monitor: intercept right-click / Ctrl-click BEFORE WKContentView swallows it,
+        // and track smooth window drag initiated only from pet canvas or mini capsule.
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
+            guard let self = self else { return event }
+            if event.window === self.panel {
+                let isRightClick = event.type == .rightMouseDown
+                let isCtrlClick = event.type == .leftMouseDown && event.modifierFlags.contains(.control)
+                if isRightClick || isCtrlClick {
+                    let pt = event.locationInWindow
+                    DispatchQueue.main.async { [weak self] in
+                        self?.presentContextMenu(atWindowPoint: pt)
+                    }
+                    return nil
+                }
+            }
+            if event.type == .leftMouseDragged || event.type == .leftMouseUp {
+                self.handleMonitoredMouse(event)
+            }
             return event
         }
 
@@ -343,6 +367,7 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        removeHiddenStatusItem()
         unregisterGlobalHotKeys()
     }
 
@@ -392,29 +417,69 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         hotKeyRefs.removeAll()
     }
 
+    private func showHiddenStatusItem() {
+        guard hiddenStatusItem == nil else { return }
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let btn = item.button {
+            if let img = sfIcon("pawprint.fill") ?? sfIcon("pawprint") {
+                btn.image = img
+            } else {
+                btn.title = "🐾"
+            }
+            btn.toolTip = t("点击恢复 Antigravity 悬浮宠 (⌃⌥P)", "Click to show Antigravity Pet (⌃⌥P)")
+            btn.target = self
+            btn.action = #selector(statusItemRestoreClicked)
+        }
+        hiddenStatusItem = item
+    }
+
+    private func removeHiddenStatusItem() {
+        if let item = hiddenStatusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            hiddenStatusItem = nil
+        }
+    }
+
+    private func hidePet() {
+        guard panel != nil else { return }
+        if expanded {
+            expanded = false
+            webView.evaluateJavaScript("window.__petOverlay && window.__petOverlay.collapsePopover()", completionHandler: nil)
+        }
+        if inputFocused { setInputFocusMode(false) }
+        userHidden = true
+        panel.orderOut(nil)
+        showHiddenStatusItem()
+    }
+
+    private func showPet() {
+        guard panel != nil else { return }
+        userHidden = false
+        removeHiddenStatusItem()
+        panel.orderFrontRegardless()
+        if prefs.edgePeek != nil {
+            setEdgePeekRevealed(true, animated: true)
+        }
+    }
+
+    @objc private func statusItemRestoreClicked() {
+        showPet()
+    }
+
     func handleGlobalHotKey(id: UInt32) {
         guard panel != nil else { return }
         switch id {
         case 1: // ⌃⌥P: Toggle Show / Hide (or un-tuck from Edge Peek)
             if userHidden || !panel.isVisible {
-                userHidden = false
-                panel.orderFrontRegardless()
-                if prefs.edgePeek != nil {
-                    setEdgePeekRevealed(true, animated: true)
-                }
+                showPet()
             } else if prefs.edgePeek != nil && !edgePeekRevealed {
                 setEdgePeekRevealed(true, animated: true)
             } else {
-                if expanded {
-                    expanded = false
-                    webView.evaluateJavaScript("window.__petOverlay && window.__petOverlay.collapsePopover()", completionHandler: nil)
-                }
-                if inputFocused { setInputFocusMode(false) }
-                userHidden = true
-                panel.orderOut(nil)
+                hidePet()
             }
         case 2: // ⌃⌥K: Summon & Open Quick Compose / Reply
             userHidden = false
+            removeHiddenStatusItem()
             panel.orderFrontRegardless()
             if prefs.edgePeek != nil && !edgePeekRevealed {
                 setEdgePeekRevealed(true, animated: true)
@@ -425,6 +490,7 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             webView.evaluateJavaScript("window.__petOverlay && window.__petOverlay.openQuickCompose()", completionHandler: nil)
         case 3: // ⌃⌥M: Toggle Mini Capsule Mode
             userHidden = false
+            removeHiddenStatusItem()
             panel.orderFrontRegardless()
             applyMiniMode(!miniMode, notifyJs: true)
         default:
@@ -985,6 +1051,14 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             dragStartOrigin = panel.frame.origin
             panel.ignoresMouseEvents = false
 
+        case "openContextMenu":
+            let cssX = (body["x"] as? Double) ?? Double(panel.frame.width / 2)
+            let cssY = (body["y"] as? Double) ?? Double(panel.frame.height / 2)
+            let winPt = NSPoint(x: CGFloat(cssX), y: max(8, panel.frame.height - CGFloat(cssY)))
+            DispatchQueue.main.async { [weak self] in
+                self?.presentContextMenu(atWindowPoint: winPt)
+            }
+
         case "setExpanded":
             if let exp = body["expanded"] as? Bool {
                 expanded = exp
@@ -1074,10 +1148,27 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     }
 
     func petWebViewRequestContextMenu(with event: NSEvent) {
+        presentContextMenu(atWindowPoint: event.locationInWindow)
+    }
+
+    func petWebViewPopulateContextMenu(_ menu: NSMenu) {
+        populateContextMenu(menu)
+    }
+
+    private func presentContextMenu(atWindowPoint windowPoint: NSPoint) {
+        guard panel != nil, webView != nil, !menuOpen else { return }
         menuOpen = true
         panel.ignoresMouseEvents = false
 
         let menu = NSMenu()
+        populateContextMenu(menu)
+
+        let viewPt = webView.convert(windowPoint, from: nil)
+        menu.popUp(positioning: nil, at: viewPt, in: webView)
+        menuOpen = false
+    }
+
+    private func populateContextMenu(_ menu: NSMenu) {
         menu.autoenablesItems = false
 
         let popItem = NSMenuItem(
@@ -1225,13 +1316,19 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 
         menu.addItem(.separator())
 
-        let closeItem = NSMenuItem(title: t("关闭悬浮宠", "Hide Floating Pet"), action: #selector(menuQuit), keyEquivalent: "")
+        let hideItem = NSMenuItem(
+            title: t("隐藏悬浮宠  ⌃⌥P", "Hide Pet  ⌃⌥P"),
+            action: #selector(menuHide),
+            keyEquivalent: ""
+        )
+        hideItem.target = self
+        hideItem.image = sfIcon("eye.slash")
+        menu.addItem(hideItem)
+
+        let closeItem = NSMenuItem(title: t("关闭悬浮宠", "Quit Floating Pet"), action: #selector(menuQuit), keyEquivalent: "")
         closeItem.target = self
         closeItem.image = sfIcon("xmark.circle")
         menu.addItem(closeItem)
-
-        NSMenu.popUpContextMenu(menu, with: event, for: webView)
-        menuOpen = false
     }
 
     @objc private func menuTogglePopover() {
@@ -1327,6 +1424,10 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         showSubagents = next
         webView.evaluateJavaScript("window.__petOverlay && window.__petOverlay.toggleSubagents(\(next ? "true" : "false"))", completionHandler: nil)
         applyDesiredSizeIfNeeded()
+    }
+
+    @objc private func menuHide() {
+        hidePet()
     }
 
     @objc private func menuQuit() {

@@ -1286,7 +1286,8 @@ const server = createServer(async (req, res) => {
         pathname === '/i18n.js' ||
         pathname === '/sprites.js' ||
         pathname === '/engine.js' ||
-        pathname === '/app.js')
+        pathname === '/app.js' ||
+        /^\/scenes\/[a-z0-9_-]+\.(jpg|jpeg|png|webp)$/i.test(pathname))
     ) {
       servePublic(res, pathname.slice(1));
       return;
@@ -1368,6 +1369,29 @@ const server = createServer(async (req, res) => {
       });
       if (bridgeId) {
         updateBridgeMeta(bridgeId, { visible, pageVisible, conversationId });
+      }
+      // Prevent Chromium HTTP/1.1 6-connection-per-origin exhaustion across hidden iframes:
+      // keep at most 2 newest/visible SSE clients and gracefully supersede older hidden ones.
+      const MAX_SSE_CLIENTS = 2;
+      if (uiBridgeClients.size > MAX_SSE_CLIENTS) {
+        const victims = [...uiBridgeClients.entries()]
+          .filter(([r]) => r !== res)
+          .sort((a, b) => {
+            const va = a[1].visible ? 1 : 0;
+            const vb = b[1].visible ? 1 : 0;
+            if (va !== vb) return va - vb; // evict hidden first
+            return (a[1].lastActiveTs || a[1].ts) - (b[1].lastActiveTs || b[1].ts);
+          });
+        while (uiBridgeClients.size > MAX_SSE_CLIENTS && victims.length > 0) {
+          const [oldRes] = victims.shift();
+          uiBridgeClients.delete(oldRes);
+          try {
+            if (!oldRes.writableEnded && !oldRes.destroyed) {
+              oldRes.write(`data: ${JSON.stringify({ type: 'superseded' })}\n\n`);
+              oldRes.end();
+            }
+          } catch {}
+        }
       }
       const ka = setInterval(() => {
         if (!res.writableEnded && !res.destroyed) {

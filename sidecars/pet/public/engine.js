@@ -50,6 +50,7 @@
       this.suppressActivityBubble = false;
 
       this.spriteCache = new Map(); // petId -> CodexSpriteSheet
+      this.sceneImages = new Map(); // sceneKey -> { img, ready, failed }
       this.petsById = new Map();
       this.hasHydratedPet = false;
       this.hasHydratedCompanions = false;
@@ -206,7 +207,7 @@
 
     mainFootY() {
       if (this.overlayMode) return this.floorY() + 4;
-      return Math.min(this.height - 16, this.floorY() + Math.round(this.height * 0.11));
+      return Math.min(this.height - 16, this.floorY() + Math.round(this.height * 0.13));
     }
 
     mainScale() {
@@ -222,12 +223,16 @@
       }
       const compact = this.height < 210 || this.width < 260;
       if (pet?.kind === 'spritesheet') {
-        const base = compact ? Math.min(104, this.height * 0.60) : Math.min(168, this.height * 0.62);
+        const base = compact
+          ? Math.min(104, this.height * 0.60)
+          : Math.min(276, Math.max(156, Math.min(this.height * 0.45, this.width * 0.34)));
         const targetH = Math.min(this.height * 0.88, Math.max(66, base * sc));
         return targetH / 208;
       }
-      const baseProc = compact ? 0.86 : Math.min(1.32, Math.max(0.92, this.height / 230));
-      return Math.min(1.9, Math.max(0.58, baseProc * sc));
+      const baseProc = compact
+        ? 0.86
+        : Math.min(2.05, Math.max(0.95, Math.min(this.height / 240, this.width / 320)));
+      return Math.min(2.35, Math.max(0.58, baseProc * sc));
     }
 
     setSuppressActivityBubble(on) {
@@ -741,61 +746,231 @@
     }
 
     // -----------------------------------------------------------------------
+    // Curated Pixel-Art Scene Loader + Live Pixel Atmospheric Effects
+    // -----------------------------------------------------------------------
+    #getSceneArtImage(key) {
+      if (!key) return null;
+      let rec = this.sceneImages.get(key);
+      if (!rec) {
+        const img = new Image();
+        rec = { img, ready: false, failed: false };
+        img.onload = () => { rec.ready = true; };
+        img.onerror = () => { rec.failed = true; };
+        img.src = `/scenes/${key}.jpg`;
+        this.sceneImages.set(key, rec);
+      }
+      return rec.ready && !rec.failed && rec.img.naturalWidth > 0 ? rec.img : null;
+    }
+
+    #drawPixelArtScene(ctx, img, sceneKey) {
+      const w = this.width;
+      const h = this.height;
+      const fy = this.floorY();
+      const imgRatio = img.naturalWidth / Math.max(1, img.naturalHeight);
+      const canvasRatio = w / Math.max(1, h);
+
+      // Horizon-anchored aspect-fill so the ~70% room horizon aligns cleanly with floorY (72%)
+      let dw, dh, dx, dy;
+      if (canvasRatio > imgRatio) {
+        dw = w;
+        dh = w / imgRatio;
+        dx = 0;
+        dy = Math.min(0, Math.max(h - dh, fy - dh * 0.70));
+      } else {
+        dh = h;
+        dw = h * imgRatio;
+        dx = (w - dw) * 0.5;
+        dy = 0;
+      }
+
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(img, Math.round(dx), Math.round(dy), Math.round(dw), Math.round(dh));
+      ctx.restore();
+
+      // Gentle twilight veil if viewing daytime garden under dark IDE theme
+      if (sceneKey === 'garden' && this.isDark) {
+        ctx.fillStyle = 'rgba(18, 16, 36, 0.30)';
+        ctx.fillRect(0, 0, w, h);
+      }
+
+      // Live crisp pixel-art atmospheric overlay per scene
+      if (sceneKey === 'desk-light' || sceneKey === 'desk-dark') {
+        const isDarkDesk = sceneKey === 'desk-dark';
+        const isActive = this.main.liveMood === 'working' || this.main.liveMood === 'review';
+
+        // Subtle breathing ambient glow near center-back desk monitors when agent is actively coding
+        if (isActive) {
+          const pulse = 0.05 + 0.04 * Math.sin(this.timeSec * 3.0);
+          const gx = w * 0.48;
+          const gy = fy * 0.66;
+          const mg = ctx.createRadialGradient(gx, gy, 8, gx, gy, Math.min(w * 0.28, 220));
+          mg.addColorStop(0, isDarkDesk ? `rgba(56, 189, 248, ${(pulse * 1.6).toFixed(3)})` : `rgba(96, 165, 250, ${pulse.toFixed(3)})`);
+          mg.addColorStop(1, 'rgba(56, 189, 248, 0)');
+          ctx.fillStyle = mg;
+          ctx.fillRect(0, 0, w, fy + 24);
+        }
+
+        // Crisp 2x2 / 3x3 pixel sunlight / lamplight dust motes drifting gently
+        for (const a of this.ambient.slice(0, 16)) {
+          const px = Math.round(((a.x * w + Math.sin(this.timeSec * 0.6 + a.phase) * 10) % w + w) % w);
+          const py = Math.round(((a.y * (fy + 16) + this.timeSec * (3.5 + a.s * 1.5)) % Math.max(60, fy + 16)));
+          const alpha = 0.16 + 0.24 * Math.abs(Math.sin(this.timeSec * 1.0 + a.phase));
+          const sz = a.s > 1.45 ? 3 : 2;
+          ctx.fillStyle = isDarkDesk
+            ? `rgba(254, 240, 138, ${(alpha * 0.8).toFixed(3)})`
+            : `rgba(255, 251, 224, ${alpha.toFixed(3)})`;
+          ctx.fillRect(px, py, sz, sz);
+        }
+      } else if (sceneKey === 'garden') {
+        // Tumbling crisp pixel sakura petals drifting across the courtyard
+        for (const a of this.ambient.slice(0, 22)) {
+          const px = Math.round((((a.x * w + this.timeSec * (16 * a.s) + Math.sin(this.timeSec * 1.5 + a.phase) * 14) % (w + 24)) + (w + 24)) % (w + 24) - 12);
+          const py = Math.round(((a.y * h + this.timeSec * (12 * a.s)) % Math.max(60, h)));
+          const flip = Math.sin(this.timeSec * 3.2 + a.phase) > 0;
+          ctx.fillStyle = a.s > 1.35 ? 'rgba(255, 228, 240, 0.92)' : 'rgba(249, 168, 212, 0.88)';
+          ctx.fillRect(px, py, flip ? 4 : 3, flip ? 2 : 3);
+          ctx.fillStyle = 'rgba(244, 114, 182, 0.72)';
+          ctx.fillRect(px + 1, py + 1, 2, 1);
+        }
+      } else if (sceneKey === 'night') {
+        // Twinkling crisp 2x2 pixel stars in the upper night sky
+        for (const a of this.ambient) {
+          if (a.y > 0.44) continue;
+          const tw = Math.pow(Math.abs(Math.sin(this.timeSec * 1.4 + a.phase)), 2.2);
+          if (tw < 0.2) continue;
+          const px = Math.round(a.x * w);
+          const py = Math.round(a.y * fy + 8);
+          ctx.fillStyle = `rgba(241, 245, 255, ${(tw * 0.9).toFixed(2)})`;
+          ctx.fillRect(px, py, 2, 2);
+          if (tw > 0.75 && a.s > 1.45) {
+            ctx.fillStyle = `rgba(191, 219, 254, ${(tw * 0.45).toFixed(2)})`;
+            ctx.fillRect(px - 2, py, 6, 2);
+            ctx.fillRect(px, py - 2, 2, 6);
+          }
+        }
+
+        // Occasional crisp pixel shooting star
+        const meteorPhase = (this.timeSec * 0.16) % 1;
+        if (meteorPhase < 0.12) {
+          const p = meteorPhase / 0.12;
+          const sx = Math.round(w * 0.18 + p * w * 0.36);
+          const sy = Math.round(18 + p * Math.min(84, fy * 0.22));
+          for (let step = 0; step < 8; step++) {
+            const a = ((1 - p) * (1 - step / 8) * 0.85).toFixed(2);
+            ctx.fillStyle = `rgba(255, 255, 255, ${a})`;
+            ctx.fillRect(sx - step * 4, sy - step * 2, 3, 2);
+          }
+        }
+      }
+
+      // Subtle bottom gradient edge so the HUD bar blends cleanly over pixel floor
+      const footShade = ctx.createLinearGradient(0, h - 28, 0, h);
+      footShade.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      footShade.addColorStop(1, this.isDark ? 'rgba(0, 0, 0, 0.22)' : 'rgba(0, 0, 0, 0.08)');
+      ctx.fillStyle = footShade;
+      ctx.fillRect(0, h - 28, w, 28);
+    }
+
+    // -----------------------------------------------------------------------
     // Curated Atmospheric Backdrops (Studio / Desk / Sakura / Night)
+    // Scales gracefully from narrow 280px sidebars to full-width 1000px+ panes
     // -----------------------------------------------------------------------
     #renderBackdrop(ctx) {
       const w = this.width;
       const h = this.height;
       const fy = this.floorY();
+      const s = Math.min(1.85, Math.max(0.68, Math.min(w / 480, h / 360)));
+
+      // Use high-detail Nano Banana pixel-art backgrounds for desk / garden / night
+      const artKey =
+        this.scene === 'desk'
+          ? (this.isDark ? 'desk-dark' : 'desk-light')
+          : this.scene === 'garden'
+            ? 'garden'
+            : this.scene === 'night'
+              ? 'night'
+              : '';
+      if (artKey) {
+        const artImg = this.#getSceneArtImage(artKey);
+        if (artImg) {
+          this.#drawPixelArtScene(ctx, artImg, artKey);
+          return;
+        }
+      }
 
       if (this.scene === 'minimal') {
-        // Codex Studio: seamless IDE-integrated neutral stage with soft radial light
+        // Codex Studio: seamless IDE-integrated neutral stage with architectural depth
         ctx.fillStyle = this.hostBg || (this.isDark ? '#121214' : '#fafafa');
         ctx.fillRect(0, 0, w, h);
 
-        // Soft studio spotlight behind pet
-        const glow = ctx.createRadialGradient(w * 0.5, fy - 42, 8, w * 0.5, fy - 24, Math.max(w * 0.52, 160));
+        // Soft overhead arch spotlight
+        const glow = ctx.createRadialGradient(w * 0.5, fy * 0.52, 12, w * 0.5, fy * 0.65, Math.max(w * 0.55, 220));
         if (this.isDark) {
-          glow.addColorStop(0, 'rgba(255, 255, 255, 0.045)');
-          glow.addColorStop(0.6, 'rgba(255, 255, 255, 0.014)');
+          glow.addColorStop(0, 'rgba(255, 255, 255, 0.055)');
+          glow.addColorStop(0.55, 'rgba(255, 255, 255, 0.018)');
           glow.addColorStop(1, 'rgba(255, 255, 255, 0)');
         } else {
-          glow.addColorStop(0, 'rgba(0, 0, 0, 0.032)');
-          glow.addColorStop(0.6, 'rgba(0, 0, 0, 0.01)');
-          glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          glow.addColorStop(0, 'rgba(15, 23, 42, 0.036)');
+          glow.addColorStop(0.55, 'rgba(15, 23, 42, 0.012)');
+          glow.addColorStop(1, 'rgba(15, 23, 42, 0)');
         }
         ctx.fillStyle = glow;
         ctx.fillRect(0, 0, w, h);
 
+        // Subtle recessed studio arch on larger panes
+        if (w >= 420 && h >= 280) {
+          const archW = Math.min(w * 0.46, 360);
+          const archH = Math.min(fy * 0.72, 260);
+          const ax = (w - archW) / 2;
+          const ay = fy - archH;
+          ctx.strokeStyle = this.isDark ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.045)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(ax, fy);
+          ctx.lineTo(ax, ay + archW * 0.35);
+          ctx.arc(w / 2, ay + archW * 0.35, archW / 2, Math.PI, 0, false);
+          ctx.lineTo(ax + archW, fy);
+          ctx.stroke();
+        }
+
         // Subtle architectural surface floor
         const floorGrad = ctx.createLinearGradient(0, fy, 0, h);
         if (this.isDark) {
-          floorGrad.addColorStop(0, 'rgba(255, 255, 255, 0.03)');
-          floorGrad.addColorStop(1, 'rgba(0, 0, 0, 0.16)');
+          floorGrad.addColorStop(0, 'rgba(255, 255, 255, 0.035)');
+          floorGrad.addColorStop(1, 'rgba(0, 0, 0, 0.18)');
         } else {
-          floorGrad.addColorStop(0, 'rgba(0, 0, 0, 0.025)');
-          floorGrad.addColorStop(1, 'rgba(0, 0, 0, 0.05)');
+          floorGrad.addColorStop(0, 'rgba(0, 0, 0, 0.028)');
+          floorGrad.addColorStop(1, 'rgba(0, 0, 0, 0.055)');
         }
         ctx.fillStyle = floorGrad;
         ctx.fillRect(0, fy, w, h - fy);
 
+        // Soft studio rug under walking area
+        const rugW = Math.min(w * 0.62, 520);
+        const rugH = Math.max(22, (h - fy) * 0.48);
+        ctx.fillStyle = this.isDark ? 'rgba(255,255,255,0.025)' : 'rgba(15,23,42,0.03)';
+        ctx.beginPath();
+        ctx.ellipse(w * 0.5, fy + (h - fy) * 0.46, rugW / 2, rugH / 2, 0, 0, Math.PI * 2);
+        ctx.fill();
+
         // Delicate fading hairline horizon
         const lineGrad = ctx.createLinearGradient(0, 0, w, 0);
-        const lineCol = this.isDark ? 'rgba(255,255,255,0.09)' : 'rgba(0,0,0,0.075)';
+        const lineCol = this.isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.08)';
         lineGrad.addColorStop(0, 'transparent');
-        lineGrad.addColorStop(0.15, lineCol);
-        lineGrad.addColorStop(0.85, lineCol);
+        lineGrad.addColorStop(0.12, lineCol);
+        lineGrad.addColorStop(0.88, lineCol);
         lineGrad.addColorStop(1, 'transparent');
         ctx.fillStyle = lineGrad;
         ctx.fillRect(0, fy, w, 1);
 
         // Quiet floating ambient motes
-        for (const a of this.ambient.slice(0, 10)) {
+        for (const a of this.ambient.slice(0, 14)) {
           const driftY = ((a.y * (fy - 24) - this.timeSec * 5 * a.s) % Math.max(40, fy - 24) + (fy - 24)) % Math.max(40, fy - 24);
           const alpha = 0.06 + 0.08 * Math.abs(Math.sin(this.timeSec * 0.8 + a.phase));
           ctx.fillStyle = this.isDark ? `rgba(255,255,255,${alpha.toFixed(3)})` : `rgba(0,0,0,${(alpha * 0.65).toFixed(3)})`;
           ctx.beginPath();
-          ctx.arc(a.x * w, driftY + 10, a.s * 0.9, 0, Math.PI * 2);
+          ctx.arc(a.x * w, driftY + 10, a.s * 0.95, 0, Math.PI * 2);
           ctx.fill();
         }
         return;
@@ -803,227 +978,704 @@
 
       if (this.scene === 'night') {
         const sky = ctx.createLinearGradient(0, 0, 0, fy);
-        sky.addColorStop(0, '#0a0c13');
-        sky.addColorStop(0.65, '#121524');
-        sky.addColorStop(1, '#1a1d32');
+        sky.addColorStop(0, '#080b14');
+        sky.addColorStop(0.55, '#11162a');
+        sky.addColorStop(1, '#1d2240');
         ctx.fillStyle = sky;
+        ctx.fillRect(0, 0, w, fy);
+
+        // Soft indigo nebula wash
+        const neb = ctx.createRadialGradient(w * 0.28, fy * 0.35, 10, w * 0.28, fy * 0.35, Math.max(w * 0.45, 220));
+        neb.addColorStop(0, 'rgba(99, 102, 241, 0.12)');
+        neb.addColorStop(1, 'rgba(99, 102, 241, 0)');
+        ctx.fillStyle = neb;
         ctx.fillRect(0, 0, w, fy);
 
         // Twinkling multi-scale stars
         for (const a of this.ambient) {
-          const alpha = 0.16 + 0.68 * Math.pow(Math.abs(Math.sin(this.timeSec * 1.15 + a.phase)), 1.6);
+          const alpha = 0.18 + 0.72 * Math.pow(Math.abs(Math.sin(this.timeSec * 1.15 + a.phase)), 1.6);
           ctx.fillStyle = `rgba(235, 240, 255, ${alpha.toFixed(2)})`;
-          const r = a.s > 1.5 ? 1.3 : 0.85;
+          const r = (a.s > 1.5 ? 1.5 : 0.9) * Math.min(1.3, s);
           ctx.beginPath();
-          ctx.arc(a.x * w, a.y * (fy - 28) + 8, r, 0, Math.PI * 2);
+          ctx.arc(a.x * w, a.y * (fy - 36) + 10, r, 0, Math.PI * 2);
           ctx.fill();
         }
 
-        // Soft glowing lunar halo + refined crescent moon
-        const mx = w - 46;
-        const my = 36;
-        const halo = ctx.createRadialGradient(mx, my, 6, mx, my, 44);
-        halo.addColorStop(0, 'rgba(254, 243, 199, 0.24)');
-        halo.addColorStop(0.5, 'rgba(199, 210, 254, 0.07)');
+        // Proportional glowing lunar halo + crescent moon
+        const moonR = Math.round(14 * s);
+        const mx = w - Math.round(54 * s);
+        const my = Math.round(44 * s);
+        const halo = ctx.createRadialGradient(mx, my, moonR * 0.4, mx, my, moonR * 4.2);
+        halo.addColorStop(0, 'rgba(254, 243, 199, 0.28)');
+        halo.addColorStop(0.45, 'rgba(199, 210, 254, 0.08)');
         halo.addColorStop(1, 'rgba(199, 210, 254, 0)');
         ctx.fillStyle = halo;
         ctx.beginPath();
-        ctx.arc(mx, my, 44, 0, Math.PI * 2);
+        ctx.arc(mx, my, moonR * 4.2, 0, Math.PI * 2);
         ctx.fill();
 
         ctx.fillStyle = '#fef3c7';
         ctx.beginPath();
-        ctx.arc(mx, my, 12, 0, Math.PI * 2);
+        ctx.arc(mx, my, moonR, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = '#0f1220';
+        ctx.fillStyle = '#0e1324';
         ctx.beginPath();
-        ctx.arc(mx + 5.5, my - 3.5, 10.5, 0, Math.PI * 2);
+        ctx.arc(mx + moonR * 0.44, my - moonR * 0.28, moonR * 0.88, 0, Math.PI * 2);
         ctx.fill();
+
+        // Warm draped rooftop string lights across upper edge on medium/wide panes
+        if (w >= 340 && fy >= 150) {
+          ctx.strokeStyle = 'rgba(226, 232, 240, 0.22)';
+          ctx.lineWidth = 1.2;
+          const sag = Math.min(46, fy * 0.14);
+          ctx.beginPath();
+          ctx.moveTo(0, 12);
+          ctx.quadraticCurveTo(w * 0.5, 12 + sag, w, 14);
+          ctx.stroke();
+          const bulbCount = Math.max(5, Math.min(13, Math.floor(w / 72)));
+          for (let i = 1; i < bulbCount; i++) {
+            const t = i / bulbCount;
+            const bx = t * w;
+            const by = (1 - t) * (1 - t) * 12 + 2 * (1 - t) * t * (12 + sag) + t * t * 14;
+            const glowA = 0.26 + 0.12 * Math.sin(this.timeSec * 1.6 + i * 1.3);
+            const bg = ctx.createRadialGradient(bx, by + 3, 1, bx, by + 3, 14 * Math.min(1.2, s));
+            bg.addColorStop(0, `rgba(253, 224, 71, ${glowA.toFixed(2)})`);
+            bg.addColorStop(1, 'rgba(253, 224, 71, 0)');
+            ctx.fillStyle = bg;
+            ctx.beginPath();
+            ctx.arc(bx, by + 3, 14 * Math.min(1.2, s), 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#fef08a';
+            ctx.beginPath();
+            ctx.arc(bx, by + 3, 2.6, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
 
         // Occasional subtle shooting star
         const meteorPhase = (this.timeSec * 0.18) % 1;
         if (meteorPhase < 0.14) {
           const p = meteorPhase / 0.14;
-          const sx = w * 0.2 + p * w * 0.32;
-          const sy = 18 + p * 34;
-          const mg = ctx.createLinearGradient(sx, sy, sx - 28, sy - 10);
-          mg.addColorStop(0, `rgba(255,255,255,${((1 - p) * 0.65).toFixed(2)})`);
+          const sx = w * 0.22 + p * w * 0.34;
+          const sy = 22 + p * Math.min(72, fy * 0.22);
+          const mg = ctx.createLinearGradient(sx, sy, sx - 38 * s, sy - 14 * s);
+          mg.addColorStop(0, `rgba(255,255,255,${((1 - p) * 0.72).toFixed(2)})`);
           mg.addColorStop(1, 'rgba(255,255,255,0)');
           ctx.strokeStyle = mg;
-          ctx.lineWidth = 1.2;
+          ctx.lineWidth = 1.4;
           ctx.beginPath();
           ctx.moveTo(sx, sy);
-          ctx.lineTo(sx - 28, sy - 10);
+          ctx.lineTo(sx - 38 * s, sy - 14 * s);
           ctx.stroke();
         }
 
-        // Quiet distant horizon skyline silhouette
-        ctx.fillStyle = 'rgba(10, 12, 22, 0.55)';
-        ctx.fillRect(14, fy - 18, 22, 18);
-        ctx.fillRect(40, fy - 28, 18, 28);
-        ctx.fillRect(62, fy - 14, 26, 14);
-        ctx.fillRect(w - 64, fy - 22, 24, 22);
-        ctx.fillRect(w - 36, fy - 15, 20, 15);
+        // Full-width layered city skyline with softly lit apartment windows
+        const bCount = Math.max(8, Math.ceil(w / (44 * Math.min(1.25, s))));
+        const bStep = w / bCount;
+        for (let i = 0; i < bCount; i++) {
+          const seed = Math.sin(i * 12.9898 + 4.1414) * 43758.5453;
+          const frac = seed - Math.floor(seed);
+          const bh = Math.round((26 + frac * 66) * Math.min(1.4, s));
+          const bw = Math.max(18, Math.round(bStep * (0.72 + (frac * 0.25))));
+          const bx = Math.round(i * bStep + 2);
+          const by = fy - bh;
+          ctx.fillStyle = i % 2 === 0 ? 'rgba(13, 17, 34, 0.78)' : 'rgba(20, 25, 48, 0.65)';
+          ctx.fillRect(bx, by, bw, bh);
 
-        // Stone terrace floor with faint lunar rim
+          // Tiny warm lit windows
+          const cols = Math.max(1, Math.floor((bw - 8) / 8));
+          const rows = Math.max(1, Math.floor((bh - 10) / 10));
+          for (let r = 0; r < rows; r++) {
+            for (let c = 0; c < cols; c++) {
+              const wSeed = Math.sin((i * 31 + r * 17 + c * 7) * 1.7);
+              if (wSeed > 0.35) {
+                ctx.fillStyle = wSeed > 0.78 ? 'rgba(253, 230, 138, 0.55)' : 'rgba(191, 219, 254, 0.28)';
+                ctx.fillRect(bx + 5 + c * 8, by + 6 + r * 10, 3.5, 4.5);
+              }
+            }
+          }
+        }
+
+        // Rooftop guardrail along horizon
+        const railH = Math.round(16 * Math.min(1.3, s));
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(0, fy - railH);
+        ctx.lineTo(w, fy - railH);
+        ctx.moveTo(0, fy - railH * 0.45);
+        ctx.lineTo(w, fy - railH * 0.45);
+        const postGap = Math.max(46, Math.round(68 * s));
+        for (let x = 18; x < w; x += postGap) {
+          ctx.moveTo(x, fy - railH);
+          ctx.lineTo(x, fy);
+        }
+        ctx.stroke();
+
+        // Stone terrace floor with subtle tile lines & lunar rim
         const terrace = ctx.createLinearGradient(0, fy, 0, h);
-        terrace.addColorStop(0, '#181c2b');
-        terrace.addColorStop(1, '#10131e');
+        terrace.addColorStop(0, '#1a1f32');
+        terrace.addColorStop(1, '#0f121e');
         ctx.fillStyle = terrace;
         ctx.fillRect(0, fy, w, h - fy);
-        ctx.fillStyle = 'rgba(226, 232, 240, 0.14)';
-        ctx.fillRect(0, fy, w, 1);
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.16)';
+        ctx.fillRect(0, fy, w, 1.5);
         return;
       }
 
       if (this.scene === 'garden') {
         const sky = ctx.createLinearGradient(0, 0, 0, fy);
         if (this.isDark) {
-          sky.addColorStop(0, '#161420');
-          sky.addColorStop(0.65, '#221b2c');
-          sky.addColorStop(1, '#2d2133');
+          sky.addColorStop(0, '#151320');
+          sky.addColorStop(0.6, '#231b2e');
+          sky.addColorStop(1, '#312339');
         } else {
-          sky.addColorStop(0, '#f3f6fc');
-          sky.addColorStop(0.6, '#fbf3f7');
-          sky.addColorStop(1, '#fce7f0');
+          sky.addColorStop(0, '#eaf2ff');
+          sky.addColorStop(0.55, '#fbf1f6');
+          sky.addColorStop(1, '#fce2ee');
         }
         ctx.fillStyle = sky;
         ctx.fillRect(0, 0, w, fy);
 
-        // Soft distant hill silhouette
-        ctx.fillStyle = this.isDark ? 'rgba(244, 114, 182, 0.06)' : 'rgba(244, 114, 182, 0.11)';
+        // Soft warm morning sun / evening glow
+        const sunX = w * 0.78;
+        const sunY = fy * 0.28;
+        const sunGlow = ctx.createRadialGradient(sunX, sunY, 8, sunX, sunY, Math.max(90, 110 * s));
+        sunGlow.addColorStop(0, this.isDark ? 'rgba(251, 207, 232, 0.16)' : 'rgba(255, 250, 235, 0.85)');
+        sunGlow.addColorStop(1, 'rgba(255, 250, 235, 0)');
+        ctx.fillStyle = sunGlow;
+        ctx.beginPath();
+        ctx.arc(sunX, sunY, Math.max(90, 110 * s), 0, Math.PI * 2);
+        ctx.fill();
+
+        // Soft drifting clouds
+        const cloudDrift = Math.sin(this.timeSec * 0.25) * 14;
+        ctx.fillStyle = this.isDark ? 'rgba(249, 168, 212, 0.08)' : 'rgba(255, 255, 255, 0.75)';
+        for (const [cx, cy, cw, ch] of [
+          [w * 0.56 + cloudDrift, fy * 0.22, 68 * s, 18 * s],
+          [w * 0.76 - cloudDrift * 0.6, fy * 0.34, 52 * s, 14 * s],
+        ]) {
+          ctx.beginPath();
+          ctx.roundRect(cx, cy, cw, ch, ch / 2);
+          ctx.fill();
+        }
+
+        // Layered distant sakura hills
+        ctx.fillStyle = this.isDark ? 'rgba(244, 114, 182, 0.07)' : 'rgba(244, 114, 182, 0.13)';
         ctx.beginPath();
         ctx.moveTo(0, fy);
-        ctx.quadraticCurveTo(w * 0.28, fy - 34, w * 0.62, fy - 14);
-        ctx.quadraticCurveTo(w * 0.85, fy - 4, w, fy - 24);
+        ctx.quadraticCurveTo(w * 0.24, fy - 62 * s, w * 0.55, fy - 24 * s);
+        ctx.quadraticCurveTo(w * 0.8, fy - 52 * s, w, fy - 28 * s);
         ctx.lineTo(w, fy);
         ctx.closePath();
         ctx.fill();
 
+        ctx.fillStyle = this.isDark ? 'rgba(52, 211, 153, 0.09)' : 'rgba(134, 239, 172, 0.32)';
+        ctx.beginPath();
+        ctx.moveTo(0, fy);
+        ctx.quadraticCurveTo(w * 0.32, fy - 26 * s, w * 0.68, fy - 12 * s);
+        ctx.quadraticCurveTo(w * 0.88, fy - 22 * s, w, fy - 10 * s);
+        ctx.lineTo(w, fy);
+        ctx.closePath();
+        ctx.fill();
+
+        // Overhanging Sakura tree branch from top-left corner
+        if (w >= 300 && fy >= 130) {
+          ctx.strokeStyle = this.isDark ? '#4a3542' : '#7c5547';
+          ctx.lineWidth = Math.max(3, 4.5 * s);
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(-6, fy * 0.16);
+          ctx.quadraticCurveTo(w * 0.14, fy * 0.22, w * 0.26, fy * 0.12);
+          ctx.moveTo(w * 0.12, fy * 0.19);
+          ctx.quadraticCurveTo(w * 0.18, fy * 0.28, w * 0.24, fy * 0.30);
+          ctx.stroke();
+
+          const clusters = [
+            [w * 0.05, fy * 0.14, 26],
+            [w * 0.13, fy * 0.16, 30],
+            [w * 0.21, fy * 0.13, 24],
+            [w * 0.26, fy * 0.11, 18],
+            [w * 0.19, fy * 0.26, 21],
+            [w * 0.24, fy * 0.29, 16],
+          ];
+          for (const [bx, by, br] of clusters) {
+            const rad = br * Math.min(1.4, s);
+            ctx.fillStyle = this.isDark ? 'rgba(244, 114, 182, 0.32)' : 'rgba(251, 182, 206, 0.82)';
+            ctx.beginPath();
+            ctx.arc(bx, by, rad, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = this.isDark ? 'rgba(251, 207, 232, 0.22)' : 'rgba(253, 242, 248, 0.72)';
+            ctx.beginPath();
+            ctx.arc(bx - rad * 0.22, by - rad * 0.2, rad * 0.56, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        // Cozy wooden garden bench on the left flank
+        if (w >= 420) {
+          const bx = Math.round(w * 0.1);
+          const bw = Math.round(92 * Math.min(1.4, s));
+          const bh = Math.round(30 * Math.min(1.4, s));
+          const woodCol = this.isDark ? '#4a3a35' : '#c08b62';
+          const legCol = this.isDark ? '#334155' : '#64748b';
+          ctx.fillStyle = legCol;
+          ctx.fillRect(bx + 8, fy - bh * 0.55, 4, bh * 0.55);
+          ctx.fillRect(bx + bw - 12, fy - bh * 0.55, 4, bh * 0.55);
+          ctx.fillStyle = woodCol;
+          ctx.beginPath();
+          ctx.roundRect(bx, fy - bh, bw, bh * 0.26, 3);
+          ctx.roundRect(bx, fy - bh * 0.62, bw, bh * 0.24, 3);
+          ctx.fill();
+        }
+
         // Gracefully tumbling oval sakura petals
-        for (const a of this.ambient.slice(0, 14)) {
-          const px = ((a.x * w + this.timeSec * 13 * a.s + Math.sin(this.timeSec * 1.4 + a.phase) * 8) % (w + 24)) - 12;
-          const py = ((a.y * fy + this.timeSec * 10 * a.s) % Math.max(40, fy));
+        for (const a of this.ambient.slice(0, 18)) {
+          const px = ((a.x * w + this.timeSec * 14 * a.s + Math.sin(this.timeSec * 1.4 + a.phase) * 10) % (w + 24)) - 12;
+          const py = ((a.y * fy + this.timeSec * 11 * a.s) % Math.max(40, fy));
           const rot = a.tilt + this.timeSec * (0.9 + a.s * 0.4);
           ctx.save();
           ctx.translate(px, py);
           ctx.rotate(rot);
-          ctx.fillStyle = this.isDark ? 'rgba(249, 168, 212, 0.42)' : 'rgba(244, 114, 182, 0.56)';
+          ctx.fillStyle = this.isDark ? 'rgba(249, 168, 212, 0.48)' : 'rgba(244, 114, 182, 0.62)';
           ctx.beginPath();
-          ctx.ellipse(0, 0, 3.2 * a.s * 0.75, 1.7 * a.s * 0.75, 0, 0, Math.PI * 2);
+          ctx.ellipse(0, 0, 3.6 * a.s * 0.78, 1.9 * a.s * 0.78, 0, 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
         }
 
-        // Layered meadow floor
+        // Layered meadow floor with tiny blossoms
         const grass = ctx.createLinearGradient(0, fy, 0, h);
         if (this.isDark) {
-          grass.addColorStop(0, '#162922');
-          grass.addColorStop(1, '#101e19');
+          grass.addColorStop(0, '#162c24');
+          grass.addColorStop(1, '#0e1d17');
         } else {
           grass.addColorStop(0, '#dcfce7');
           grass.addColorStop(1, '#bbf7d0');
         }
         ctx.fillStyle = grass;
         ctx.fillRect(0, fy, w, h - fy);
-        ctx.fillStyle = this.isDark ? 'rgba(52, 211, 153, 0.25)' : 'rgba(16, 185, 129, 0.35)';
+        ctx.fillStyle = this.isDark ? 'rgba(52, 211, 153, 0.28)' : 'rgba(16, 185, 129, 0.35)';
         ctx.fillRect(0, fy, w, 1.5);
+
+        // Soft clover/flower flecks on lawn
+        for (let i = 0; i < 10; i++) {
+          const fx = ((i * 0.113 + 0.06) % 0.92) * w;
+          const fyy = fy + 14 + ((i * 37) % Math.max(18, Math.floor((h - fy) * 0.72)));
+          ctx.fillStyle = i % 2 === 0
+            ? (this.isDark ? 'rgba(251, 207, 232, 0.35)' : 'rgba(244, 114, 182, 0.45)')
+            : (this.isDark ? 'rgba(254, 240, 138, 0.32)' : 'rgba(255, 255, 255, 0.75)');
+          ctx.beginPath();
+          ctx.arc(fx, fyy, 2.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
         return;
       }
 
-      // Cozy Minimalist Studio Desk ('desk')
+      // ---------------------------------------------------------------------
+      // Cozy Studio Desk ('desk') — responsive room + props for any pane size
+      // ---------------------------------------------------------------------
       const wall = ctx.createLinearGradient(0, 0, 0, fy);
       if (this.isDark) {
-        wall.addColorStop(0, '#141519');
-        wall.addColorStop(1, '#1b1d23');
+        wall.addColorStop(0, '#15171e');
+        wall.addColorStop(1, '#1d2029');
       } else {
-        wall.addColorStop(0, '#f7f6f2');
-        wall.addColorStop(1, '#edeae2');
+        wall.addColorStop(0, '#f8f6f0');
+        wall.addColorStop(1, '#ede8dc');
       }
       ctx.fillStyle = wall;
       ctx.fillRect(0, 0, w, fy);
 
-      // Subtle architectural window + soft angled sunlight / moonlight shaft
-      if (h >= 170) {
-        const winW = 78;
-        const winH = 56;
-        const wx = w - winW - 20;
-        const wy = 18;
+      // Subtle warm wall wainscot / baseboard band near desk top
+      const baseBandH = Math.round(14 * s);
+      ctx.fillStyle = this.isDark ? 'rgba(255,255,255,0.025)' : 'rgba(120, 95, 65, 0.05)';
+      ctx.fillRect(0, fy - baseBandH, w, baseBandH);
 
-        // Angled light beam across wall
-        const beam = ctx.createLinearGradient(wx + winW, wy, wx - 90, fy);
+      // 1. Proportional architectural window + sunlight shaft (upper-right)
+      if (h >= 165) {
+        const winW = Math.round(Math.min(230, Math.max(82, w * 0.23)));
+        const winH = Math.round(Math.min(180, Math.max(60, fy * 0.42)));
+        const wx = w - winW - Math.round(24 * s);
+        const wy = Math.round(Math.max(16, fy * 0.1));
+
+        // Soft angled sunlight / moonlight shaft falling onto the desk
+        const beam = ctx.createLinearGradient(wx + winW * 0.6, wy, wx - winW * 0.9, fy + 40);
         if (this.isDark) {
-          beam.addColorStop(0, 'rgba(186, 210, 255, 0.075)');
+          beam.addColorStop(0, 'rgba(186, 210, 255, 0.085)');
           beam.addColorStop(1, 'rgba(186, 210, 255, 0)');
         } else {
-          beam.addColorStop(0, 'rgba(255, 248, 225, 0.55)');
-          beam.addColorStop(1, 'rgba(255, 248, 225, 0)');
+          beam.addColorStop(0, 'rgba(255, 247, 214, 0.56)');
+          beam.addColorStop(0.65, 'rgba(255, 247, 214, 0.22)');
+          beam.addColorStop(1, 'rgba(255, 247, 214, 0)');
         }
         ctx.fillStyle = beam;
         ctx.beginPath();
         ctx.moveTo(wx, wy + winH);
         ctx.lineTo(wx + winW, wy);
-        ctx.lineTo(wx + winW - 44, fy);
-        ctx.lineTo(wx - 76, fy);
+        ctx.lineTo(wx + winW - winW * 0.42, fy + 24);
+        ctx.lineTo(wx - winW * 0.95, fy + 24);
         ctx.closePath();
         ctx.fill();
 
         // Recessed window pane
         const winGrad = ctx.createLinearGradient(wx, wy, wx, wy + winH);
         if (this.isDark) {
-          winGrad.addColorStop(0, '#0f1320');
-          winGrad.addColorStop(1, '#1a2238');
+          winGrad.addColorStop(0, '#0d1221');
+          winGrad.addColorStop(1, '#1b2540');
         } else {
-          winGrad.addColorStop(0, '#dbeafe');
-          winGrad.addColorStop(1, '#f0f7ff');
+          winGrad.addColorStop(0, '#cfe4ff');
+          winGrad.addColorStop(0.7, '#e8f3ff');
+          winGrad.addColorStop(1, '#f7fbff');
         }
         ctx.fillStyle = winGrad;
         ctx.beginPath();
-        ctx.roundRect(wx, wy, winW, winH, 4);
+        ctx.roundRect(wx, wy, winW, winH, 6);
         ctx.fill();
 
+        // Sky contents (moon + stars at night, drifting clouds in daylight)
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(wx + 2, wy + 2, winW - 4, winH - 4, 5);
+        ctx.clip();
         if (this.isDark) {
-          ctx.fillStyle = 'rgba(254, 243, 199, 0.85)';
+          ctx.fillStyle = 'rgba(254, 243, 199, 0.9)';
           ctx.beginPath();
-          ctx.arc(wx + 54, wy + 18, 5, 0, Math.PI * 2);
+          ctx.arc(wx + winW * 0.72, wy + winH * 0.3, Math.max(5, winW * 0.075), 0, Math.PI * 2);
           ctx.fill();
+          ctx.fillStyle = 'rgba(226, 232, 240, 0.55)';
+          for (const [sx, sy] of [[0.22, 0.24], [0.42, 0.18], [0.3, 0.62], [0.76, 0.68]]) {
+            ctx.beginPath();
+            ctx.arc(wx + winW * sx, wy + winH * sy, 1.3, 0, Math.PI * 2);
+            ctx.fill();
+          }
         } else {
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
-          const drift = Math.sin(this.timeSec * 0.35) * 4;
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.86)';
+          const drift = Math.sin(this.timeSec * 0.32) * (winW * 0.06);
           ctx.beginPath();
-          ctx.roundRect(wx + 12 + drift, wy + 15, 26, 7, 3.5);
-          ctx.roundRect(wx + 38 - drift * 0.7, wy + 31, 22, 6, 3);
+          ctx.roundRect(wx + winW * 0.14 + drift, wy + winH * 0.24, winW * 0.34, winH * 0.13, 8);
+          ctx.roundRect(wx + winW * 0.46 - drift * 0.7, wy + winH * 0.52, winW * 0.32, winH * 0.12, 8);
           ctx.fill();
         }
+        ctx.restore();
 
-        // Hairline mullion & frame
-        ctx.strokeStyle = this.isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.12)';
-        ctx.lineWidth = 1.5;
+        // Crisp wooden/architectural window frame + sill
+        ctx.strokeStyle = this.isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(115, 92, 68, 0.24)';
+        ctx.lineWidth = Math.max(1.5, 2 * Math.min(1.4, s));
         ctx.beginPath();
-        ctx.roundRect(wx, wy, winW, winH, 4);
+        ctx.roundRect(wx, wy, winW, winH, 6);
         ctx.moveTo(wx + winW / 2, wy);
         ctx.lineTo(wx + winW / 2, wy + winH);
-        ctx.moveTo(wx, wy + winH / 2);
-        ctx.lineTo(wx + winW, wy + winH / 2);
+        ctx.moveTo(wx, wy + winH * 0.52);
+        ctx.lineTo(wx + winW, wy + winH * 0.52);
         ctx.stroke();
+
+        // Window sill ledge
+        ctx.fillStyle = this.isDark ? '#2a2d38' : '#e2d7c5';
+        ctx.beginPath();
+        ctx.roundRect(wx - 7, wy + winH - 1, winW + 14, Math.max(6, 7 * s), 3);
+        ctx.fill();
       }
 
-      // Warm walnut / natural oak desk surface
+      // 2. Wall floating bookshelf + framed mini art + clock (left / center wall on wider panes)
+      if (w >= 320 && fy >= 150) {
+        const shelfW = Math.round(Math.min(220, Math.max(110, w * 0.24)));
+        const shelfX = Math.round(Math.max(22, w * 0.065));
+        const shelfY = Math.round(fy * 0.38);
+        const shelfH = Math.max(6, Math.round(7 * s));
+
+        // Books resting on shelf
+        const bookSpecs = [
+          { w: 12, h: 32, c: this.isDark ? '#475569' : '#6b8eae' },
+          { w: 10, h: 28, c: this.isDark ? '#57534e' : '#d49a6a' },
+          { w: 13, h: 35, c: this.isDark ? '#3f6212' : '#7ea88e' },
+          { w: 9, h: 25, c: this.isDark ? '#7c2d12' : '#c97a7e' },
+          { w: 11, h: 31, c: this.isDark ? '#312e81' : '#8b85b8' },
+        ];
+        let curBx = shelfX + Math.round(10 * s);
+        for (const b of bookSpecs) {
+          const bw = Math.round(b.w * Math.min(1.35, s));
+          const bh = Math.round(b.h * Math.min(1.35, s));
+          if (curBx + bw > shelfX + shelfW - 32 * s) break;
+          ctx.fillStyle = b.c;
+          ctx.beginPath();
+          ctx.roundRect(curBx, shelfY - bh, bw, bh, 2);
+          ctx.fill();
+          ctx.fillStyle = 'rgba(255,255,255,0.22)';
+          ctx.fillRect(curBx + 2, shelfY - bh + 5, bw - 4, 2);
+          curBx += bw + 2;
+        }
+
+        // Small trailing vine pot on right end of shelf
+        const spX = shelfX + shelfW - Math.round(24 * s);
+        const potW = Math.round(18 * Math.min(1.3, s));
+        const potH = Math.round(15 * Math.min(1.3, s));
+        ctx.fillStyle = this.isDark ? '#7c4a38' : '#c97b58';
+        ctx.beginPath();
+        ctx.roundRect(spX, shelfY - potH, potW, potH, 3);
+        ctx.fill();
+        ctx.fillStyle = this.isDark ? '#2d6a4f' : '#529471';
+        ctx.beginPath();
+        ctx.arc(spX + potW * 0.35, shelfY - potH - 4, 6 * Math.min(1.3, s), 0, Math.PI * 2);
+        ctx.arc(spX + potW * 0.72, shelfY - potH - 2, 5.5 * Math.min(1.3, s), 0, Math.PI * 2);
+        ctx.arc(spX + potW * 0.95, shelfY - potH + 5, 4.2 * Math.min(1.3, s), 0, Math.PI * 2);
+        ctx.fill();
+
+        // Shelf plank + subtle drop shadow
+        ctx.fillStyle = this.isDark ? 'rgba(0,0,0,0.28)' : 'rgba(100,80,55,0.1)';
+        ctx.fillRect(shelfX + 3, shelfY + shelfH, shelfW - 6, 4);
+        ctx.fillStyle = this.isDark ? '#3a322c' : '#cbb79c';
+        ctx.beginPath();
+        ctx.roundRect(shelfX, shelfY, shelfW, shelfH, 3);
+        ctx.fill();
+
+        // Framed minimalist poster + wall clock on middle wall (when wide enough)
+        if (w >= 540 && fy >= 220) {
+          const frameW = Math.round(64 * Math.min(1.35, s));
+          const frameH = Math.round(78 * Math.min(1.35, s));
+          const fx = Math.round(w * 0.42);
+          const fyy = Math.round(fy * 0.16);
+          ctx.fillStyle = this.isDark ? '#262936' : '#ffffff';
+          ctx.strokeStyle = this.isDark ? 'rgba(255,255,255,0.14)' : 'rgba(115, 92, 68, 0.25)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.roundRect(fx, fyy, frameW, frameH, 4);
+          ctx.fill();
+          ctx.stroke();
+
+          // Soft minimalist mountain & sun art inside frame
+          const pad = 7;
+          ctx.fillStyle = this.isDark ? '#1e293b' : '#f4ece1';
+          ctx.fillRect(fx + pad, fyy + pad, frameW - pad * 2, frameH - pad * 2);
+          ctx.fillStyle = this.isDark ? '#f59e0b' : '#e08e6d';
+          ctx.beginPath();
+          ctx.arc(fx + frameW * 0.64, fyy + frameH * 0.34, frameW * 0.13, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = this.isDark ? '#475569' : '#8fa99b';
+          ctx.beginPath();
+          ctx.moveTo(fx + pad, fyy + frameH - pad);
+          ctx.lineTo(fx + frameW * 0.44, fyy + frameH * 0.54);
+          ctx.lineTo(fx + frameW - pad, fyy + frameH - pad);
+          ctx.closePath();
+          ctx.fill();
+
+          // Live analog wall clock beside the poster
+          const clockR = Math.round(19 * Math.min(1.35, s));
+          const cx = fx + frameW + Math.round(44 * s);
+          const cy = fyy + clockR + 8;
+          ctx.fillStyle = this.isDark ? '#232632' : '#fffdf9';
+          ctx.strokeStyle = this.isDark ? 'rgba(255,255,255,0.18)' : 'rgba(115, 92, 68, 0.28)';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(cx, cy, clockR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          const now = new Date();
+          const minA = ((now.getMinutes() + now.getSeconds() / 60) / 60) * Math.PI * 2 - Math.PI / 2;
+          const hrA = (((now.getHours() % 12) + now.getMinutes() / 60) / 12) * Math.PI * 2 - Math.PI / 2;
+          ctx.strokeStyle = this.isDark ? '#cbd5e1' : '#57534e';
+          ctx.lineWidth = 1.6;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          ctx.lineTo(cx + Math.cos(hrA) * clockR * 0.48, cy + Math.sin(hrA) * clockR * 0.48);
+          ctx.moveTo(cx, cy);
+          ctx.lineTo(cx + Math.cos(minA) * clockR * 0.72, cy + Math.sin(minA) * clockR * 0.72);
+          ctx.stroke();
+        }
+      }
+
+      // 3. Cozy studio props along the back edge of the desk (monitor + coffee left, plant + lamp right)
+      if (w >= 340 && fy >= 120) {
+        // Left flank: sleek studio monitor with subtle live code bars + steaming coffee mug
+        const monW = Math.round(Math.min(144, Math.max(76, w * 0.15)));
+        const monH = Math.round(monW * 0.62);
+        const mx = Math.round(Math.max(20, w * 0.055));
+        const standH = Math.round(14 * Math.min(1.3, s));
+        const my = fy - monH - standH;
+
+        // Monitor stand
+        ctx.fillStyle = this.isDark ? '#333846' : '#b8b0a4';
+        ctx.fillRect(mx + monW * 0.44, fy - standH, monW * 0.12, standH);
+        ctx.beginPath();
+        ctx.roundRect(mx + monW * 0.28, fy - 4, monW * 0.44, 5, 2.5);
+        ctx.fill();
+
+        // Monitor bezel & glowing screen
+        ctx.fillStyle = this.isDark ? '#262a36' : '#334155';
+        ctx.beginPath();
+        ctx.roundRect(mx, my, monW, monH, 6);
+        ctx.fill();
+        ctx.fillStyle = this.isDark ? '#0f172a' : '#1e293b';
+        ctx.beginPath();
+        ctx.roundRect(mx + 4, my + 4, monW - 8, monH - 8, 3.5);
+        ctx.fill();
+
+        // Subtle live code lines on screen (gently shimmer when agent is active)
+        const isActive = this.main.mood === 'working' || this.main.mood === 'review';
+        const lineCols = ['#60a5fa', '#34d399', '#c084fc', '#fbbf24', '#94a3b8'];
+        const rowCount = Math.max(3, Math.floor((monH - 18) / 10));
+        for (let i = 0; i < rowCount; i++) {
+          const pulse = isActive ? (0.55 + 0.35 * Math.sin(this.timeSec * 3.2 + i * 1.1)) : 0.45;
+          const lw = (monW - 22) * (0.34 + ((i * 29) % 52) / 100);
+          ctx.fillStyle = lineCols[i % lineCols.length];
+          ctx.globalAlpha = pulse;
+          ctx.beginPath();
+          ctx.roundRect(mx + 10, my + 11 + i * 10, lw, 3.5, 1.8);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+
+        // Steaming ceramic coffee mug next to monitor
+        const mugX = mx + monW + Math.round(14 * s);
+        const mugW = Math.round(16 * Math.min(1.3, s));
+        const mugH = Math.round(18 * Math.min(1.3, s));
+        ctx.fillStyle = this.isDark ? '#e2e8f0' : '#ffffff';
+        ctx.strokeStyle = this.isDark ? 'rgba(255,255,255,0.2)' : 'rgba(120,95,65,0.25)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.roundRect(mugX, fy - mugH + 2, mugW, mugH, 4);
+        ctx.fill();
+        ctx.stroke();
+        // Mug handle
+        ctx.beginPath();
+        ctx.arc(mugX + mugW, fy - mugH * 0.48 + 2, mugH * 0.25, -Math.PI / 2, Math.PI / 2);
+        ctx.stroke();
+        // Gentle animated steam curls
+        ctx.strokeStyle = this.isDark ? 'rgba(226,232,240,0.25)' : 'rgba(148,132,112,0.32)';
+        ctx.lineWidth = 1.2;
+        for (let k = 0; k < 2; k++) {
+          const sx = mugX + mugW * (0.35 + k * 0.34);
+          const sway = Math.sin(this.timeSec * 1.8 + k * 2.1) * 2.5;
+          ctx.beginPath();
+          ctx.moveTo(sx, fy - mugH - 2);
+          ctx.quadraticCurveTo(sx + sway, fy - mugH - 9, sx - sway * 0.6, fy - mugH - 16);
+          ctx.stroke();
+        }
+
+        // Right flank: potted indoor plant + architect desk lamp
+        const plantX = w - Math.round(Math.max(38, w * 0.08));
+        const pPotW = Math.round(28 * Math.min(1.35, s));
+        const pPotH = Math.round(26 * Math.min(1.35, s));
+        // Leaves
+        const leafAngles = [-0.72, -0.35, 0.05, 0.42, 0.78];
+        for (let i = 0; i < leafAngles.length; i++) {
+          const ang = leafAngles[i] + Math.sin(this.timeSec * 0.9 + i) * 0.03;
+          const len = (24 + (i % 2) * 10) * Math.min(1.35, s);
+          ctx.save();
+          ctx.translate(plantX, fy - pPotH + 2);
+          ctx.rotate(ang);
+          ctx.fillStyle = i % 2 === 0
+            ? (this.isDark ? '#2d6a4f' : '#5ea37c')
+            : (this.isDark ? '#40916c' : '#78bc94');
+          ctx.beginPath();
+          ctx.ellipse(0, -len * 0.55, 6.5 * Math.min(1.3, s), len * 0.55, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+        // Terracotta pot
+        ctx.fillStyle = this.isDark ? '#8c533e' : '#cc7e5b';
+        ctx.beginPath();
+        ctx.moveTo(plantX - pPotW * 0.5, fy - pPotH + 2);
+        ctx.lineTo(plantX + pPotW * 0.5, fy - pPotH + 2);
+        ctx.lineTo(plantX + pPotW * 0.38, fy + 2);
+        ctx.lineTo(plantX - pPotW * 0.38, fy + 2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = this.isDark ? '#a4644c' : '#da8d6a';
+        ctx.beginPath();
+        ctx.roundRect(plantX - pPotW * 0.54, fy - pPotH - 2, pPotW * 1.08, 6, 3);
+        ctx.fill();
+
+        // Warm desk lamp (left of plant on medium/wide panes)
+        if (w >= 480) {
+          const lx = plantX - Math.round(72 * Math.min(1.35, s));
+          const lh = Math.round(78 * Math.min(1.35, s));
+          const lampGlow = ctx.createRadialGradient(lx - 14 * s, fy - lh * 0.55, 4, lx - 18 * s, fy, 86 * s);
+          lampGlow.addColorStop(0, this.isDark ? 'rgba(253, 224, 71, 0.16)' : 'rgba(254, 243, 199, 0.38)');
+          lampGlow.addColorStop(1, 'rgba(254, 243, 199, 0)');
+          ctx.fillStyle = lampGlow;
+          ctx.beginPath();
+          ctx.arc(lx - 16 * s, fy - lh * 0.35, 86 * s, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.strokeStyle = this.isDark ? '#94a3b8' : '#64748b';
+          ctx.lineWidth = 2.4;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(lx, fy);
+          ctx.lineTo(lx + 10 * s, fy - lh * 0.52);
+          ctx.lineTo(lx - 10 * s, fy - lh);
+          ctx.stroke();
+          // Base & shade
+          ctx.fillStyle = this.isDark ? '#475569' : '#64748b';
+          ctx.beginPath();
+          ctx.roundRect(lx - 12 * s, fy - 4, 24 * s, 5, 2.5);
+          ctx.fill();
+          ctx.fillStyle = this.isDark ? '#e2e8f0' : '#475569';
+          ctx.beginPath();
+          ctx.moveTo(lx - 12 * s, fy - lh - 3);
+          ctx.lineTo(lx - 24 * s, fy - lh + 13 * s);
+          ctx.lineTo(lx - 1 * s, fy - lh + 11 * s);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+
+      // Floating warm dust motes in the sunlight
+      for (const a of this.ambient.slice(0, 12)) {
+        const mx = w * (0.42 + a.x * 0.52);
+        const my = ((a.y * fy + this.timeSec * 4 * a.s) % Math.max(40, fy));
+        const alpha = 0.08 + 0.14 * Math.abs(Math.sin(this.timeSec * 0.9 + a.phase));
+        ctx.fillStyle = this.isDark
+          ? `rgba(191, 219, 254, ${(alpha * 0.7).toFixed(3)})`
+          : `rgba(217, 165, 78, ${alpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(mx, my, a.s * 1.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 4. Warm walnut / natural oak desk surface with subtle grain + cozy felt desk mat
       const wood = ctx.createLinearGradient(0, fy, 0, h);
       if (this.isDark) {
-        wood.addColorStop(0, '#231f1d');
-        wood.addColorStop(1, '#171413');
+        wood.addColorStop(0, '#26211e');
+        wood.addColorStop(1, '#181513');
       } else {
-        wood.addColorStop(0, '#ece3d5');
-        wood.addColorStop(1, '#dfd2be');
+        wood.addColorStop(0, '#ebe1d0');
+        wood.addColorStop(1, '#dcccb4');
       }
       ctx.fillStyle = wood;
       ctx.fillRect(0, fy, w, h - fy);
 
+      // Subtle wood grain planks
+      ctx.strokeStyle = this.isDark ? 'rgba(255,255,255,0.028)' : 'rgba(130, 96, 56, 0.06)';
+      ctx.lineWidth = 1;
+      const grainStep = Math.max(18, Math.round((h - fy) / 5));
+      for (let gy = fy + grainStep; gy < h; gy += grainStep) {
+        ctx.beginPath();
+        ctx.moveTo(0, gy);
+        ctx.lineTo(w, gy);
+        ctx.stroke();
+      }
+
+      // Cozy centered desk mat where the pet walks
+      if (w >= 320 && h - fy >= 48) {
+        const matW = Math.min(w * 0.68, 620);
+        const matH = Math.min((h - fy) * 0.56, 118);
+        const matX = (w - matW) / 2;
+        const matY = fy + Math.max(14, (h - fy - matH) * 0.42);
+        ctx.fillStyle = this.isDark ? 'rgba(30, 41, 59, 0.45)' : 'rgba(120, 106, 90, 0.11)';
+        ctx.beginPath();
+        ctx.roundRect(matX, matY, matW, matH, 12);
+        ctx.fill();
+        ctx.strokeStyle = this.isDark ? 'rgba(255,255,255,0.06)' : 'rgba(120, 96, 68, 0.14)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+
       // Specular bevel line along desk top
-      ctx.fillStyle = this.isDark ? 'rgba(255, 238, 215, 0.11)' : 'rgba(255, 255, 255, 0.72)';
+      ctx.fillStyle = this.isDark ? 'rgba(255, 238, 215, 0.12)' : 'rgba(255, 255, 255, 0.74)';
       ctx.fillRect(0, fy, w, 1.5);
-      ctx.fillStyle = this.isDark ? 'rgba(0, 0, 0, 0.35)' : 'rgba(120, 90, 50, 0.12)';
+      ctx.fillStyle = this.isDark ? 'rgba(0, 0, 0, 0.35)' : 'rgba(120, 90, 50, 0.14)';
       ctx.fillRect(0, fy + 1.5, w, 1);
     }
 

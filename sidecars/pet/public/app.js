@@ -358,7 +358,23 @@
   }
 
   if (bridgeId && typeof EventSource !== 'undefined') {
+    let activeEs = null;
+    let sseSuperseded = false;
+    let sseRetryTimer = null;
+
+    const closeBridge = () => {
+      if (sseRetryTimer) {
+        clearTimeout(sseRetryTimer);
+        sseRetryTimer = null;
+      }
+      if (activeEs) {
+        try { activeEs.close(); } catch {}
+        activeEs = null;
+      }
+    };
+
     const connectBridge = () => {
+      if (activeEs || sseSuperseded) return;
       const qs = new URLSearchParams({
         bridgeId,
         visible: isPaneVisible() ? '1' : '0',
@@ -366,23 +382,45 @@
         conversationId: convId(),
       });
       const es = new EventSource(withTokenUrl(`/api/ui/events?${qs.toString()}`));
+      activeEs = es;
       es.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data);
+          if (msg.type === 'superseded') {
+            sseSuperseded = true;
+            closeBridge();
+            return;
+          }
           if (msg.type === 'focus-conversation') {
             handleIncomingFocus(msg);
           }
         } catch {}
       };
       es.onerror = () => {
+        if (activeEs === es) activeEs = null;
         es.close();
-        setTimeout(connectBridge, 3000);
+        if (!sseSuperseded && !sseRetryTimer) {
+          sseRetryTimer = setTimeout(() => {
+            sseRetryTimer = null;
+            connectBridge();
+          }, 3000);
+        }
       };
     };
+
+    const maybeReviveBridge = () => {
+      if (sseSuperseded && isPaneVisible() && !document.hidden) {
+        sseSuperseded = false;
+        connectBridge();
+      }
+    };
+
     connectBridge();
-    window.addEventListener('resize', () => reportBridgeState(false));
-    document.addEventListener('visibilitychange', () => reportBridgeState(false));
-    window.addEventListener('focus', () => reportBridgeState(true));
+    window.addEventListener('resize', () => { reportBridgeState(false); maybeReviveBridge(); });
+    document.addEventListener('visibilitychange', () => { reportBridgeState(false); maybeReviveBridge(); });
+    window.addEventListener('focus', () => { reportBridgeState(true); maybeReviveBridge(); });
+    window.addEventListener('pagehide', closeBridge);
+    window.addEventListener('beforeunload', closeBridge);
   }
 
   // -------------------------------------------------------------------------
@@ -1868,6 +1906,10 @@
 
     document.documentElement.classList.add('overlay-mode');
     document.body.style.background = 'transparent';
+    window.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      postNative({ type: 'openContextMenu', x: ev.clientX, y: ev.clientY });
+    }, true);
     terrarium.setOverlayMode(true, initialSize, initialScale);
     applyPetScale(initialScale);
     if (initialMini) {
