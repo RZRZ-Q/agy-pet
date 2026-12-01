@@ -45,8 +45,17 @@
   const stackSummaryEl = $('stack-summary');
   const bannerListEl = $('banner-list');
   const btnStackNewEl = $('btn-stack-new');
+  const btnStackMiniEl = $('btn-stack-mini');
   const btnSoundEl = $('btn-sound');
   const btnStackCloseEl = $('btn-stack-close');
+
+  const miniCapsuleEl = $('mini-capsule');
+  const miniDotEl = $('mini-dot');
+  const miniAvatarEl = $('mini-avatar');
+  const miniLabelEl = $('mini-label');
+  const miniComposeEl = $('mini-compose');
+  const edgePeekTabEl = $('edge-peek-tab');
+  const edgePeekDotEl = $('edge-peek-dot');
 
   const codexDockEl = $('codex-dock');
   const dockReplyEl = $('dock-reply');
@@ -57,6 +66,9 @@
   const drawerBackdropEl = $('drawer-backdrop');
   const drawerEl = $('wardrobe-drawer');
   const petGridEl = $('pet-grid');
+  const scaleSliderEl = $('scale-slider');
+  const scaleValueEl = $('scale-value');
+  const btnScaleResetEl = $('btn-scale-reset');
   const chkSubagents = $('chk-subagents');
   const btnDemoSwarm = $('btn-demo-swarm');
   const btnOverlay = $('btn-overlay');
@@ -91,6 +103,13 @@
   let renderedPetIdsKey = '';
   let lastBannerRenderSig = '';
   let justSwiped = false;
+  let currentScale = 1.0;
+  let lastSyncedProfileScale = null;
+  let scaleSaveTimer = null;
+  let miniMode = false;
+  let miniDragMoved = false;
+  let edgePeekSide = '';
+  let edgePeekRevealed = true;
 
   // Per-session dismissal & optimistic reply maps
   const dismissedBySession = new Map(); // sessionId -> updatedAt at dismissal
@@ -398,6 +417,9 @@
       const meta = (currentSnapshot?.pets || []).find((p) => p.id === petId);
       if (thumb && meta) {
         terrarium.renderPetThumbnail(thumb, meta);
+      }
+      if (miniAvatarEl && meta && (forcedPet || currentSnapshot?.profile?.activePetId) === petId) {
+        terrarium.renderMiniAvatar(miniAvatarEl, meta);
       }
     },
     async onPatMain() {
@@ -1212,6 +1234,31 @@
   dockExpandEl?.addEventListener('click', () => setStackExpanded(!stackExpanded));
   hudSessBtnEl?.addEventListener('click', () => setStackExpanded(!stackExpanded));
   btnStackCloseEl?.addEventListener('click', () => setStackExpanded(false));
+  btnStackMiniEl?.addEventListener('click', () => setMiniMode(true));
+
+  miniCapsuleEl?.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0 || ev.target.closest('button')) return;
+    miniDragMoved = false;
+    postNative({ type: 'beginPossibleDrag' });
+  });
+  miniCapsuleEl?.addEventListener('click', (ev) => {
+    if (ev.target.closest('button')) return;
+    if (miniDragMoved) {
+      miniDragMoved = false;
+      return;
+    }
+    setMiniMode(false);
+  });
+  miniCapsuleEl?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      setMiniMode(false);
+    }
+  });
+  miniComposeEl?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    openQuickCompose();
+  });
   bannerStackEl?.addEventListener('click', (ev) => {
     if (!isOverlay && stackExpanded && ev.target === bannerStackEl) {
       setStackExpanded(false);
@@ -1336,7 +1383,145 @@
     }
   }
 
+  function clampScale(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return 1.0;
+    return Math.round(Math.min(1.65, Math.max(0.6, n)) * 100) / 100;
+  }
+
+  function updateScaleControlsUI(scale) {
+    const pct = Math.round(scale * 100);
+    if (scaleSliderEl && document.activeElement !== scaleSliderEl) {
+      scaleSliderEl.value = String(pct);
+    }
+    if (scaleValueEl) scaleValueEl.textContent = `${pct}%`;
+    if (btnScaleResetEl) btnScaleResetEl.classList.toggle('hidden', Math.abs(scale - 1.0) < 0.02);
+    document.querySelectorAll('.scale-preset-btn[data-scale]').forEach((btn) => {
+      const target = Number(btn.dataset.scale);
+      btn.classList.toggle('active', Math.abs(target - scale) < 0.035);
+    });
+  }
+
+  function applyPetScale(scale, { persist = false, notifyNative = false, showHud = false } = {}) {
+    const next = clampScale(scale);
+    currentScale = next;
+    document.documentElement.style.setProperty('--pet-scale', String(next));
+    document.documentElement.dataset.overlaySize = next < 0.88 ? 'small' : (next > 1.15 ? 'large' : 'medium');
+    terrarium.setScale(next);
+    updateScaleControlsUI(next);
+    requestAnimationFrame(() => {
+      terrarium.resize();
+      if (isOverlay) syncNativeBounds();
+    });
+    if (notifyNative && isOverlay) {
+      postNative({ type: 'setScale', scale: next });
+    }
+    if (showHud) {
+      showToast(t('scaleToast', { pct: Math.round(next * 100) }), 950);
+    }
+    if (persist) {
+      lastSyncedProfileScale = next;
+      clearTimeout(scaleSaveTimer);
+      scaleSaveTimer = setTimeout(() => {
+        apiPost('/api/interact', { action: 'set-scale', scale: next, conversationId: convId() }).catch(() => {});
+      }, 280);
+    }
+  }
+
+  function setMiniMode(next, { notifyNative = true } = {}) {
+    if (!isOverlay) return;
+    const on = Boolean(next);
+    if (miniMode === on && document.documentElement.classList.contains('mini-mode') === on) return;
+    miniMode = on;
+    if (miniMode && stackExpanded) {
+      setStackExpanded(false);
+    }
+    document.documentElement.classList.toggle('mini-mode', miniMode);
+    miniCapsuleEl?.classList.toggle('hidden', !miniMode);
+    if (notifyNative) {
+      postNative({ type: 'setMiniMode', mini: miniMode });
+    }
+    if (currentSnapshot) renderMiniCapsule(currentSnapshot);
+    const resync = () => {
+      terrarium.resize();
+      syncNativeBounds();
+    };
+    requestAnimationFrame(resync);
+    setTimeout(resync, 90);
+  }
+
+  function setEdgePeekState(side, revealed) {
+    if (!isOverlay) return;
+    edgePeekSide = side || '';
+    edgePeekRevealed = revealed !== false;
+    const tucked = Boolean(edgePeekSide) && !edgePeekRevealed;
+    document.documentElement.classList.toggle('edge-peeking', tucked);
+    if (edgePeekSide) {
+      document.documentElement.dataset.edgePeek = edgePeekSide;
+    } else {
+      delete document.documentElement.dataset.edgePeek;
+    }
+    edgePeekTabEl?.classList.toggle('hidden', !tucked);
+    if (edgePeekSide && edgePeekRevealed && !miniMode) {
+      terrarium.triggerTransient('waving', 1.1, '');
+    }
+    requestAnimationFrame(() => syncNativeBounds());
+  }
+
+  function openQuickCompose() {
+    if (miniMode) setMiniMode(false);
+    const items = buildBannerItems(currentSnapshot);
+    const waiting = items.find((i) => i.status === 'waiting');
+    if (waiting) {
+      setStackExpanded(true, { focusReplyForId: waiting.id });
+    } else {
+      setStackExpanded(true, { openNewCompose: true });
+    }
+  }
+
+  function renderMiniCapsule(snap) {
+    if (!miniCapsuleEl || !snap) return;
+    const sum = snap.sessionSummary || { total: 0, running: 0, waiting: 0 };
+    const effectivePetId = forcedPet || snap.profile?.activePetId || 'builtin:mochi';
+    const activePet = (snap.pets || []).find((p) => p.id === effectivePetId);
+    if (miniAvatarEl && activePet) {
+      terrarium.renderMiniAvatar(miniAvatarEl, activePet);
+    }
+
+    const alertKind = activeAlert?.kind || (sum.waiting > 0 ? 'waiting' : (sum.running > 0 ? 'running' : 'idle'));
+    if (miniDotEl) miniDotEl.className = `pill-dot ${alertKind}`;
+    if (edgePeekDotEl) edgePeekDotEl.className = `pill-dot ${alertKind}`;
+    miniCapsuleEl.classList.toggle('alert-waiting', alertKind === 'waiting');
+    miniCapsuleEl.classList.toggle('alert-error', alertKind === 'error');
+    miniCapsuleEl.classList.toggle('alert-completed', alertKind === 'completed');
+
+    if (miniLabelEl) {
+      if (activeAlert?.title) {
+        miniLabelEl.textContent = activeAlert.title;
+      } else if (sum.waiting > 0) {
+        miniLabelEl.textContent = t('pillWaiting', { n: sum.waiting });
+      } else if (sum.running > 0) {
+        const runningSess = (snap.sessions || []).find((s) => s.status === 'running');
+        miniLabelEl.textContent = runningSess?.title || t('pillRunning', { n: sum.running });
+      } else {
+        miniLabelEl.textContent = displayPetName(activePet) || t('miniIdle');
+      }
+    }
+  }
+
   function computeInteractiveRects() {
+    if (miniMode && miniCapsuleEl) {
+      const r = miniCapsuleEl.getBoundingClientRect();
+      if (r.width > 4 && r.height > 4) {
+        return [{
+          x: Math.round(r.left - 4),
+          y: Math.round(r.top - 4),
+          w: Math.round(r.width + 8),
+          h: Math.round(r.height + 8),
+        }];
+      }
+      return [{ x: 4, y: 4, w: Math.max(80, window.innerWidth - 8), h: Math.max(36, window.innerHeight - 8) }];
+    }
     const rects = [];
     const cRect = canvasEl.getBoundingClientRect();
     const hb = terrarium.getMainHitbox();
@@ -1372,9 +1557,16 @@
 
   function syncNativeBounds(extra = {}) {
     if (!isOverlay) return;
+    const sum = currentSnapshot?.sessionSummary || { waiting: 0 };
+    const hasUrgentAlert = Boolean(
+      (activeAlert && (activeAlert.kind === 'waiting' || activeAlert.kind === 'error')) ||
+      (sum.waiting || 0) > 0
+    );
     postNative({
       type: 'state',
       expanded: stackExpanded,
+      mini: miniMode,
+      hasUrgentAlert,
       rects: computeInteractiveRects(),
       ...extra,
     });
@@ -1463,6 +1655,20 @@
     }
 
     renderBannerDeck(snap);
+    renderMiniCapsule(snap);
+
+    const profileScale = clampScale(snap.profile?.petScale ?? 1.0);
+    if (lastSyncedProfileScale === null) {
+      lastSyncedProfileScale = profileScale;
+      if (!isOverlay) {
+        applyPetScale(profileScale);
+      } else {
+        updateScaleControlsUI(currentScale);
+      }
+    } else if (Math.abs(profileScale - lastSyncedProfileScale) >= 0.015) {
+      lastSyncedProfileScale = profileScale;
+      applyPetScale(profileScale, { notifyNative: isOverlay });
+    }
 
     document.querySelectorAll('.seg-btn[data-scene]').forEach((b) => {
       b.classList.toggle('active', b.dataset.scene === effectiveScene);
@@ -1554,6 +1760,21 @@
     });
   });
 
+  scaleSliderEl?.addEventListener('input', () => {
+    const next = clampScale(Number(scaleSliderEl.value) / 100);
+    applyPetScale(next, { persist: true });
+  });
+
+  btnScaleResetEl?.addEventListener('click', () => {
+    applyPetScale(1.0, { persist: true, showHud: true });
+  });
+
+  document.querySelectorAll('.scale-preset-btn[data-scale]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      applyPetScale(Number(btn.dataset.scale), { persist: true });
+    });
+  });
+
   chkSubagents.addEventListener('change', async () => {
     try {
       applySnapshot(await apiPost('/api/interact', {
@@ -1639,10 +1860,19 @@
 
   if (isOverlay) {
     const initialSize = urlParams.get('size') || 'medium';
+    const rawScaleParam = parseFloat(urlParams.get('scale') || '');
+    const initialScale = Number.isFinite(rawScaleParam)
+      ? clampScale(rawScaleParam)
+      : (initialSize === 'small' ? 0.78 : (initialSize === 'large' ? 1.26 : 1.0));
+    const initialMini = urlParams.get('mini') === '1';
+
     document.documentElement.classList.add('overlay-mode');
-    document.documentElement.dataset.overlaySize = initialSize;
     document.body.style.background = 'transparent';
-    terrarium.setOverlayMode(true, initialSize);
+    terrarium.setOverlayMode(true, initialSize, initialScale);
+    applyPetScale(initialScale);
+    if (initialMini) {
+      setMiniMode(true, { notifyNative: false });
+    }
 
     window.__petOverlay = {
       setGlobalPointer(x, y) {
@@ -1650,33 +1880,45 @@
         terrarium.setGlobalPointer((Number(x) || 0) - r.left, (Number(y) || 0) - r.top);
       },
       markDragged() {
+        miniDragMoved = true;
         terrarium.markDragged();
       },
       setSize(size) {
-        document.documentElement.dataset.overlaySize = size;
-        terrarium.setOverlaySize(size);
-        requestAnimationFrame(() => {
-          terrarium.resize();
-          syncNativeBounds();
-        });
+        const map = { small: 0.78, medium: 1.0, large: 1.26 };
+        applyPetScale(map[size] || 1.0, { persist: true, showHud: true });
+      },
+      setScale(scale, showHud = false) {
+        applyPetScale(scale, { persist: true, showHud: Boolean(showHud) });
+      },
+      setMiniMode(on) {
+        setMiniMode(Boolean(on), { notifyNative: false });
+      },
+      setEdgePeek(side, revealed) {
+        setEdgePeekState(side, revealed);
+      },
+      openQuickCompose() {
+        openQuickCompose();
       },
       syncBounds() {
         terrarium.resize();
         syncNativeBounds();
       },
       togglePopover() {
+        if (miniMode) setMiniMode(false);
         setStackExpanded(!stackExpanded);
       },
       collapsePopover() {
         if (stackExpanded) setStackExpanded(false);
       },
       async pat() {
+        if (miniMode) setMiniMode(false);
         terrarium.triggerPat();
         try {
           applySnapshot(await apiPost('/api/interact', { action: 'pet', conversationId: convId() }));
         } catch {}
       },
       feed() {
+        if (miniMode) setMiniMode(false);
         terrarium.dropTreat();
       },
       async selectPet(petId) {

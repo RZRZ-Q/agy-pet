@@ -6,7 +6,7 @@
 
 **Codex-style frameless floating companion, multi-session monitor & pixel Swarm terrarium for Google Antigravity App.**
 
-[![Version](https://img.shields.io/badge/version-0.4.1-3b82f6.svg)](plugin.json)
+[![Version](https://img.shields.io/badge/version-0.5.0-3b82f6.svg)](plugin.json)
 [![Platform](https://img.shields.io/badge/Antigravity-Official%20Plugin-10b981.svg)](plugin.json)
 [![Zero Patch](https://img.shields.io/badge/Host%20Patching-Zero-8b5cf6.svg)](#architecture)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b.svg)](LICENSE)
@@ -20,13 +20,14 @@ English | **[简体中文](./README.zh-CN.md)**
 ## ✨ Features
 
 - **🪟 Codex-Style Frameless Transparent Floating Mode (macOS)**
-  - Pop out a native borderless, 100% transparent macOS overlay (`NSPanel` + `WKWebView`, ~150 KB zero-dependency Swift binary) that perches directly on Antigravity's window edge.
-  - **Transparent Click-Through**: Empty pixels around the character pass clicks straight through to Antigravity; drag the pet smoothly anywhere and auto-follow Antigravity across multiple monitors.
-  - **Global 16-Angle Gaze Tracking**: Follows your cursor across the screen in real time with zero Accessibility / Screen Recording permissions required.
+  - Pop out a native borderless, 100% transparent macOS overlay (`NSPanel` + `WKWebView`, ~160 KB zero-dependency Swift binary) that stays visible across all macOS Spaces & full-screen apps (or optionally follows only the Antigravity window).
+  - **Smooth Continuous Zoom (`60%–165%`)**: Pinch-to-zoom on your trackpad, hold `⌘` + scroll wheel over the floating pet, pick from the macOS right-click menu, or drag the live Wardrobe size slider — anchored rock-steady at the pet's feet.
+  - **Desktop Power-User Controls (Zero TCC Permissions)**: Global Carbon hotkeys (**`⌃⌥P`** show/hide, **`⌃⌥K`** quick compose/reply, **`⌃⌥M`** Mini Capsule Mode), a compact Dynamic-Island **Mini Capsule**, and **Screen Edge-Docking Peek** (drag past the left/right screen wall to tuck half-hidden and slide out smoothly on hover).
+  - **Transparent Click-Through & 16-Angle Gaze**: Empty pixels pass clicks straight through; follows your cursor smoothly with ergonomic anti-head-bowing pitch softening and automatic breathing return.
 - **📊 Codex-Style Stacked & Expandable Banners + 3-Action Pill Dock**
-  - Connects to Antigravity's official `ConversationService` + real-time lifecycle hooks to float ultra-clean Codex-style stacked banners right above your pet (`Title` + live activity, with peeking depth layers & `+N` stack indicator) and a 3-action pill dock below (`[ ✎ | ılı | ∧ ]`).
-  - **Proactive Status Alerts**: Promotes any completed, waiting-for-input, errored, or subagent transition straight to the top of the banner stack with pet animation and optional gentle chime.
-  - **Fan-Out Expansion, Inline Quick Reply & `<5ms` Jump**: Click the stacked banner or `∧` to fan out independent floating session cards upward; jump directly to any main session or subagent (`toggleConversation` via local SSE bridge) or reply inline via a Codex-style pill composer (full Chinese/CJK IME support + 1-tap quick chips).
+  - Connects to Antigravity's official `ConversationService` + real-time lifecycle hooks to float ultra-clean Codex-style stacked banners right above your pet (`Title` + live activity, peeking depth layers, swipe-to-dismiss & `+N` stack indicator) and a 3-action pill dock below (`[ ✎ | ılı | ∧ ]`).
+  - **Proactive Status Alerts**: Promotes completed, waiting-for-input, errored, or subagent transitions to the top of the stack (persistent `waiting`/`error` banners, hover-pause auto-dismiss, 2.5s batch completion coalescing).
+  - **Fan-Out Expansion, New Task / Quick Reply & `<5ms` Jump**: Click the stacked banner or `∧` to fan out independent floating cards upward; jump directly to any main session or subagent (`toggleConversation` via SSE + poll-fallback bridge), start a brand-new background task (`agentapi new-conversation`), or reply inline with full CJK IME support.
 - **🎨 Full Codex Pets Compatibility (v1 & v2)**
   - Automatically discovers `~/.codex/pets/*/pet.json` + `spritesheet.webp`/`.png` (both `8×9` v1 and `8×11` v2 `192×208` cell layouts), with automatic alpha-channel frame counting and 16-direction gaze rows.
 - **🐾 4 Built-In Pixel Companions, Live Visual Wardrobe & Multi-Agent Swarm**

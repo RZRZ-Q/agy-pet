@@ -45,6 +45,7 @@
       this.scene = 'minimal';
       this.overlayMode = false;
       this.overlaySize = 'medium';
+      this.petScale = 1.0;
       this.hostBg = '';
       this.suppressActivityBubble = false;
 
@@ -210,39 +211,52 @@
 
     mainScale() {
       const pet = this.petsById.get(this.main.petId);
+      const sc = this.petScale || 1.0;
       if (this.overlayMode) {
         if (pet?.kind === 'spritesheet') {
-          const map = { small: 112, medium: 146, large: 184 };
-          const desired = map[this.overlaySize] || 146;
-          const targetH = Math.min(desired, this.height * 0.92);
+          const desired = 146 * sc;
+          const targetH = Math.min(desired, this.height * 0.94);
           return targetH / 208;
         }
-        const pMap = { small: 0.92, medium: 1.24, large: 1.52 };
-        return pMap[this.overlaySize] || 1.24;
+        return Math.min(2.15, Math.max(0.7, 1.24 * sc));
       }
       const compact = this.height < 210 || this.width < 260;
       if (pet?.kind === 'spritesheet') {
-        const targetH = compact ? Math.min(104, this.height * 0.60) : Math.min(168, this.height * 0.62);
+        const base = compact ? Math.min(104, this.height * 0.60) : Math.min(168, this.height * 0.62);
+        const targetH = Math.min(this.height * 0.88, Math.max(66, base * sc));
         return targetH / 208;
       }
-      return compact ? 0.86 : Math.min(1.32, Math.max(0.92, this.height / 230));
+      const baseProc = compact ? 0.86 : Math.min(1.32, Math.max(0.92, this.height / 230));
+      return Math.min(1.9, Math.max(0.58, baseProc * sc));
     }
 
     setSuppressActivityBubble(on) {
       this.suppressActivityBubble = Boolean(on);
     }
 
-    setOverlayMode(on, size = 'medium') {
+    setOverlayMode(on, size = 'medium', scale = null) {
       this.overlayMode = Boolean(on);
       if (size) this.overlaySize = size;
+      if (Number.isFinite(Number(scale))) {
+        this.setScale(Number(scale));
+      } else if (size) {
+        this.setOverlaySize(size);
+      }
       this.main.x = this.width * 0.5;
       this.resize();
     }
 
+    setScale(scale) {
+      const n = Number(scale);
+      if (!Number.isFinite(n)) return;
+      this.petScale = Math.round(Math.min(1.65, Math.max(0.6, n)) * 100) / 100;
+      this.overlaySize = this.petScale < 0.88 ? 'small' : (this.petScale > 1.15 ? 'large' : 'medium');
+    }
+
     setOverlaySize(size) {
-      if (['small', 'medium', 'large'].includes(size)) {
-        this.overlaySize = size;
-      }
+      if (size === 'small') this.setScale(0.78);
+      else if (size === 'large') this.setScale(1.26);
+      else if (size === 'medium') this.setScale(1.0);
     }
 
     setGlobalPointer(localX, localY) {
@@ -403,6 +417,52 @@
         x: cssW / 2,
         y: cssH - 8,
         scale: 0.74,
+        state: 'idle',
+        facing: 1,
+        timeSec: 0,
+      });
+      ctx.restore();
+    }
+
+    /**
+     * Render a crisp 22x22 CSS (44x44 Retina) head/portrait avatar for Mini Capsule mode.
+     */
+    renderMiniAvatar(targetCanvas, petMeta) {
+      if (!targetCanvas || !petMeta) return;
+      const cssW = 22;
+      const cssH = 22;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      if (targetCanvas.width !== Math.round(cssW * dpr)) {
+        targetCanvas.width = Math.round(cssW * dpr);
+        targetCanvas.height = Math.round(cssH * dpr);
+      }
+      const ctx = targetCanvas.getContext('2d');
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, cssW, cssH);
+
+      if (petMeta.kind === 'spritesheet') {
+        const sheet = this.spriteCache.get(petMeta.id);
+        if (sheet && sheet.loaded && !sheet.error) {
+          const scale = 30 / Math.max(1, sheet.cellH);
+          sheet.draw(ctx, {
+            x: cssW / 2,
+            y: cssH + 8,
+            scale,
+            state: 'idle',
+            timeSec: 0,
+            gazeAngle: null,
+          });
+          ctx.restore();
+          return;
+        }
+      }
+
+      drawProceduralPet(ctx, {
+        species: petMeta.species || 'cat',
+        x: cssW / 2,
+        y: cssH - 1,
+        scale: 0.34,
         state: 'idle',
         facing: 1,
         timeSec: 0,
@@ -1061,7 +1121,8 @@
     // -----------------------------------------------------------------------
     #renderCompanion(ctx, c) {
       const cy = this.floorY() + (c.yOff ?? -16);
-      const scale = c.scale ?? 0.56;
+      const scaleMul = Math.max(0.74, Math.min(1.28, 0.85 + ((this.petScale || 1.0) - 1.0) * 0.48));
+      const scale = (c.scale ?? 0.56) * scaleMul;
       const petMeta = this.petsById.get(c.petId);
       const species = petMeta?.species || 'bot';
       const isHover = this.hoveredCompanion === c;

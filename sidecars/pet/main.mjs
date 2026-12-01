@@ -165,6 +165,7 @@ function readProfile() {
     petsGiven: 0,
     soundEnabled: false,
     showSubagents: true,
+    petScale: 1.0,
     seenStepCount: {},
   };
   try {
@@ -1020,6 +1021,7 @@ async function buildLiveSnapshot(convId) {
       scene: profile.scene || 'minimal',
       showSubagents: profile.showSubagents !== false,
       soundEnabled: Boolean(profile.soundEnabled),
+      petScale: Math.min(1.65, Math.max(0.6, Number(profile.petScale) || 1.0)),
     },
     pets,
     companions,
@@ -1117,7 +1119,20 @@ function ensureOverlayBinary() {
   try {
     execFileSync(
       'swiftc',
-      ['-O', OVERLAY_SWIFT, '-o', OVERLAY_BIN, '-framework', 'AppKit', '-framework', 'WebKit', '-framework', 'CoreGraphics'],
+      [
+        '-O',
+        OVERLAY_SWIFT,
+        '-o',
+        OVERLAY_BIN,
+        '-framework',
+        'AppKit',
+        '-framework',
+        'WebKit',
+        '-framework',
+        'CoreGraphics',
+        '-framework',
+        'Carbon',
+      ],
       { stdio: 'ignore', timeout: 45000 }
     );
     return existsSync(OVERLAY_BIN) ? OVERLAY_BIN : null;
@@ -1533,6 +1548,11 @@ const server = createServer(async (req, res) => {
         profile.showSubagents = Boolean(data.enabled);
       } else if (action === 'toggle-sound') {
         profile.soundEnabled = Boolean(data.enabled);
+      } else if (action === 'set-scale') {
+        const raw = Number(data.scale);
+        if (Number.isFinite(raw)) {
+          profile.petScale = Math.round(Math.min(1.65, Math.max(0.6, raw)) * 100) / 100;
+        }
       }
       writeProfile(profile);
       const convId = data.conversationId || process.env.ANTIGRAVITY_CONVERSATION_ID || resolveActiveConversationId();

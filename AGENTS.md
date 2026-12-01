@@ -21,6 +21,6 @@
 ## Verification & Publishing Rules
 - Always run `node test/smoke.mjs` after backend/hook/UI changes.
 - Recompile Swift overlay on macOS edits:
-  `swiftc -O native/macos/PetOverlay.swift -o native/macos/antigravity-pet-overlay -framework AppKit -framework WebKit -framework CoreGraphics`
+  `swiftc -O native/macos/PetOverlay.swift -o native/macos/antigravity-pet-overlay -framework AppKit -framework WebKit -framework CoreGraphics -framework Carbon`
 - Keep `native/macos/antigravity-pet-overlay` binary gitignored; never commit personal local paths, private tokens, or third-party copyrighted spritesheets.
 - Public repository belongs to GitHub account `RZRZ-Q` (`git@github-public:RZRZ-Q/antigravity-pet.git`, author `RZRZ-Q <206667890+RZRZ-Q@users.noreply.github.com>`).

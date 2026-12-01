@@ -11,7 +11,15 @@
       var sp = new URLSearchParams(location.search);
       if (sp.get('overlay') === '1') {
         document.documentElement.classList.add('overlay-mode');
-        document.documentElement.dataset.overlaySize = sp.get('size') || 'medium';
+        var rawScale = parseFloat(sp.get('scale') || '');
+        var sz = sp.get('size') || 'medium';
+        var fallback = sz === 'small' ? 0.78 : (sz === 'large' ? 1.26 : 1);
+        var sc = isFinite(rawScale) ? Math.min(1.65, Math.max(0.6, rawScale)) : fallback;
+        document.documentElement.style.setProperty('--pet-scale', String(sc));
+        document.documentElement.dataset.overlaySize = sz;
+        if (sp.get('mini') === '1') {
+          document.documentElement.classList.add('mini-mode');
+        }
       }
     })();
   </script>
@@ -87,6 +95,12 @@
               <path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"></path>
             </svg>
           </button>
+          <button id="btn-stack-mini" class="stack-bar-btn overlay-only-btn" type="button" data-i18n-title="miniModeTitle" aria-label="Mini capsule mode">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="8" width="18" height="8" rx="4"></rect>
+              <circle cx="8" cy="12" r="1.5" fill="currentColor"></circle>
+            </svg>
+          </button>
           <button id="btn-sound" class="stack-bar-btn" type="button" data-i18n-title="soundTitle" aria-label="Toggle alert chime"></button>
           <button id="btn-stack-close" class="stack-bar-btn" type="button" aria-label="Collapse">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -98,6 +112,24 @@
       </div>
       <div id="banner-list" class="banner-list"></div>
     </section>
+
+    <!-- Wave 2: Mini Mode Floating Dynamic Capsule (Overlay Mini Mode) -->
+    <div id="mini-capsule" class="mini-capsule hidden" role="button" tabindex="0" data-i18n-title="miniExpandTitle">
+      <span id="mini-dot" class="pill-dot idle"></span>
+      <canvas id="mini-avatar" class="mini-avatar" width="44" height="44"></canvas>
+      <span id="mini-label" class="mini-label" data-i18n="miniIdle">Ready</span>
+      <button id="mini-compose" class="mini-act-btn" type="button" data-i18n-title="miniComposeTitle" aria-label="Quick compose">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+          <path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"></path>
+        </svg>
+      </button>
+    </div>
+
+    <!-- Wave 2: Subtle Screen-Edge Peek Status Indicator (Overlay Edge-Peek Tucked) -->
+    <div id="edge-peek-tab" class="edge-peek-tab hidden" aria-hidden="true">
+      <span id="edge-peek-dot" class="pill-dot idle"></span>
+    </div>
 
     <!-- Full-Bleed Interactive Terrarium Canvas -->
     <main class="stage-wrap">
@@ -195,6 +227,26 @@
           <button class="seg-btn" data-scene="garden" type="button" data-i18n="sceneGarden">Sakura</button>
           <button class="seg-btn" data-scene="night" type="button" data-i18n="sceneNight">Night</button>
         </div>
+      </section>
+
+      <section class="drawer-sec">
+        <div class="sec-head">
+          <span class="sec-label" data-i18n="sectionScale">Companion Size</span>
+          <div class="scale-head-right">
+            <span id="scale-value" class="scale-value">100%</span>
+            <button id="btn-scale-reset" class="scale-reset-btn hidden" type="button" data-i18n="scaleReset">Reset</button>
+          </div>
+        </div>
+        <div class="scale-control">
+          <input id="scale-slider" class="scale-slider" type="range" min="60" max="165" step="5" value="100" aria-label="Companion size">
+          <div class="scale-presets">
+            <button class="scale-preset-btn" data-scale="0.75" type="button">75%</button>
+            <button class="scale-preset-btn active" data-scale="1" type="button">100%</button>
+            <button class="scale-preset-btn" data-scale="1.25" type="button">125%</button>
+            <button class="scale-preset-btn" data-scale="1.55" type="button">155%</button>
+          </div>
+        </div>
+        <div class="sec-hint" data-i18n="scaleHint">Tip: Pinch on trackpad or ⌘+Scroll over the floating pet to zoom smoothly.</div>
       </section>
 
       <section class="drawer-sec">

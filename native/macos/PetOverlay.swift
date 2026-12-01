@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import CoreGraphics
 import Foundation
 import WebKit
@@ -9,7 +10,11 @@ import WebKit
 struct OverlayPrefs: Codable {
     var prefsVersion: Int? = 2
     var attachMode: String = "desktop" // "desktop" (all Spaces) | "antigravity" (follow window)
-    var size: String = "medium"        // "small" | "medium" | "large"
+    var size: String = "medium"        // legacy preset alias ("small" | "medium" | "large")
+    var scale: Double? = nil           // continuous zoom scale 0.60 ... 1.65 (default 1.0)
+    var miniMode: Bool? = false        // Wave 2: compact Dynamic-Island-style capsule
+    var edgePeek: String? = nil        // Wave 2: nil | "left" | "right" screen-edge peek
+    var hotkeysEnabled: Bool? = true   // Wave 2: zero-permission Carbon global hotkeys
     var offsetFromRight: Double = 36
     var offsetFromBottom: Double = 14
     var desktopX: Double? = nil
@@ -23,6 +28,35 @@ struct PetMenuItemInfo {
 }
 
 // ---------------------------------------------------------------------------
+// Carbon Global HotKey Callback (Zero Accessibility / Input Monitoring prompts)
+// ---------------------------------------------------------------------------
+private func petCarbonHotKeyHandler(
+    _ nextHandler: EventHandlerCallRef?,
+    _ event: EventRef?,
+    _ userData: UnsafeMutableRawPointer?
+) -> OSStatus {
+    guard let event = event, let userData = userData else {
+        return OSStatus(eventNotHandledErr)
+    }
+    var hkId = EventHotKeyID()
+    let status = GetEventParameter(
+        event,
+        EventParamName(kEventParamDirectObject),
+        EventParamType(typeEventHotKeyID),
+        nil,
+        MemoryLayout<EventHotKeyID>.size,
+        nil,
+        &hkId
+    )
+    guard status == noErr else { return status }
+    let app = Unmanaged<PetOverlayApp>.fromOpaque(userData).takeUnretainedValue()
+    DispatchQueue.main.async {
+        app.handleGlobalHotKey(id: hkId.id)
+    }
+    return noErr
+}
+
+// ---------------------------------------------------------------------------
 // Frameless Transparent Floating Panel (supports key focus for Chinese IME!)
 // ---------------------------------------------------------------------------
 final class FloatingPetPanel: NSPanel {
@@ -31,10 +65,11 @@ final class FloatingPetPanel: NSPanel {
 }
 
 // ---------------------------------------------------------------------------
-// Transparent WKWebView (passes all DOM clicks/inputs natively; right-click menu)
+// Transparent WKWebView (DOM clicks/inputs + Pinch/Cmd-Scroll Zoom + Right-Click)
 // ---------------------------------------------------------------------------
 protocol PetWebViewMenuDelegate: AnyObject {
     func petWebViewRequestContextMenu(with event: NSEvent)
+    func petWebViewDidZoom(deltaScale: CGFloat)
 }
 
 final class TransparentPetWebView: WKWebView {
@@ -49,6 +84,22 @@ final class TransparentPetWebView: WKWebView {
 
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         menu.removeAllItems()
+    }
+
+    override func magnify(with event: NSEvent) {
+        menuDelegate?.petWebViewDidZoom(deltaScale: event.magnification * 0.85)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if mods.contains(.command) || mods.contains(.option) {
+            let dy = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY * 0.004 : event.deltaY * 0.035
+            if abs(dy) > 0.0005 {
+                menuDelegate?.petWebViewDidZoom(deltaScale: dy)
+            }
+            return
+        }
+        super.scrollWheel(with: event)
     }
 }
 
@@ -70,6 +121,10 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var showSubagents: Bool = true
     private var hasCompanions: Bool = false
     private var expanded: Bool = false
+    private var miniMode: Bool = false
+    private var userHidden: Bool = false
+    private var hasUrgentAlert: Bool = false
+    private var edgePeekRevealed: Bool = true
     private var inputFocused: Bool = false
     private var interactiveRects: [CGRect] = [CGRect(x: 35, y: 30, width: 165, height: 220)]
 
@@ -90,8 +145,12 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var gazeTimer: Timer?
     private var windowTimer: Timer?
     private var watchdogTimer: Timer?
+    private var zoomSaveTimer: Timer?
+    private var edgeTuckTimer: Timer?
     private var eventMonitor: Any?
     private var globalMouseMonitor: Any?
+    private var hotKeyHandlerRef: EventHandlerRef?
+    private var hotKeyRefs: [EventHotKeyRef?] = []
 
     init(baseUrl: String, dataDir: String, parentPid: Int32, isChinese: Bool) {
         self.baseUrl = baseUrl
@@ -100,6 +159,10 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         self.isChinese = isChinese
         super.init()
         loadPrefs()
+        self.miniMode = prefs.miniMode ?? false
+        if prefs.edgePeek != nil {
+            self.edgePeekRevealed = false
+        }
     }
 
     private func t(_ zh: String, _ en: String) -> String {
@@ -108,6 +171,20 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 
     private var prefsFileUrl: URL {
         URL(fileURLWithPath: dataDir).appendingPathComponent("overlay_prefs.json")
+    }
+
+    private func currentScale() -> CGFloat {
+        let raw: Double
+        if let sc = prefs.scale {
+            raw = sc
+        } else {
+            switch prefs.size {
+            case "small": raw = 0.78
+            case "large": raw = 1.26
+            default:      raw = 1.0
+            }
+        }
+        return CGFloat(min(1.65, max(0.60, raw)))
     }
 
     private func loadPrefs() {
@@ -136,26 +213,20 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     }
 
     private func targetPanelSize() -> NSSize {
+        if miniMode {
+            return NSSize(width: 214, height: 50)
+        }
+        let sc = currentScale()
+        let stageH = (166.0 * sc).rounded()
         if expanded {
-            let h: CGFloat
-            switch prefs.size {
-            case "small": h = 516
-            case "large": h = 586
-            default:      h = 548
-            }
-            return NSSize(width: 348, height: h)
+            let maxH = (NSScreen.main?.visibleFrame.height ?? 900) - 52
+            let w = max(348, (316.0 * max(1.0, sc * 0.94)).rounded())
+            let h = min(maxH, max(490, (382.0 + stageH).rounded()))
+            return NSSize(width: w, height: h)
         }
-        let baseW: CGFloat
-        let baseH: CGFloat
-        switch prefs.size {
-        case "small":
-            baseW = 286; baseH = 274
-        case "large":
-            baseW = 348; baseH = 346
-        default:
-            baseW = 316; baseH = 306
-        }
-        let extraW: CGFloat = (showSubagents && hasCompanions) ? 72 : 0
+        let baseW = max(276, (316.0 * (0.78 + 0.22 * sc)).rounded())
+        let baseH = max(246, (140.0 + stageH).rounded())
+        let extraW: CGFloat = (showSubagents && hasCompanions) ? (74.0 * sc).rounded() : 0
         return NSSize(width: baseW + extraW, height: baseH)
     }
 
@@ -195,14 +266,29 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 
         var urlStr = baseUrl
         let sep = urlStr.contains("?") ? "&" : "?"
-        urlStr += "\(sep)size=\(prefs.size)"
+        let scStr = String(format: "%.2f", Double(currentScale()))
+        urlStr += "\(sep)size=\(prefs.size)&scale=\(scStr)"
+        if miniMode { urlStr += "&mini=1" }
         if let url = URL(string: urlStr) {
             webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10))
         }
 
+        if prefs.attachMode == "desktop", let side = prefs.edgePeek {
+            let tucked = edgePeekOrigin(for: side, size: initSize, revealed: false)
+            panel.setFrameOrigin(tucked)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                self?.pushEdgePeekToJs()
+            }
+        }
+
         panel.orderFrontRegardless()
 
-        // Local monitor for smooth window drag initiated only from pet canvas
+        // Wave 2: Zero-permission Carbon Global Hotkeys (Ctrl+Opt+P / K / M)
+        if prefs.hotkeysEnabled != false {
+            registerGlobalHotKeys()
+        }
+
+        // Local monitor for smooth window drag initiated only from pet canvas or mini capsule
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self] event in
             self?.handleMonitoredMouse(event)
             return event
@@ -217,7 +303,7 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             }
         }
 
-        // 25Hz global mouse gaze tracking + smart multi-rect click-through
+        // 25Hz global mouse gaze tracking + smart multi-rect click-through + edge-peek hover
         gazeTimer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { [weak self] _ in
             self?.tickPointerAndHitTest()
         }
@@ -256,9 +342,230 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         }
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        unregisterGlobalHotKeys()
+    }
+
+    // -----------------------------------------------------------------------
+    // Wave 2: Zero-Permission Carbon Global Hotkeys (⌃⌥P / ⌃⌥K / ⌃⌥M)
+    // -----------------------------------------------------------------------
+    private func registerGlobalHotKeys() {
+        unregisterGlobalHotKeys()
+        if hotKeyHandlerRef == nil {
+            var eventType = EventTypeSpec(
+                eventClass: OSType(kEventClassKeyboard),
+                eventKind: UInt32(kEventHotKeyPressed)
+            )
+            let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+            InstallEventHandler(
+                GetApplicationEventTarget(),
+                petCarbonHotKeyHandler,
+                1,
+                &eventType,
+                selfPtr,
+                &hotKeyHandlerRef
+            )
+        }
+        let mods = UInt32(controlKey | optionKey)
+        let sig: OSType = 0x41475054 // 'AGPT'
+        let specs: [(UInt32, UInt32)] = [
+            (1, UInt32(kVK_ANSI_P)), // Ctrl+Opt+P: Show / Hide
+            (2, UInt32(kVK_ANSI_K)), // Ctrl+Opt+K: Quick Compose / Reply
+            (3, UInt32(kVK_ANSI_M)), // Ctrl+Opt+M: Toggle Mini Capsule
+        ]
+        for (id, keyCode) in specs {
+            var ref: EventHotKeyRef?
+            let hkId = EventHotKeyID(signature: sig, id: id)
+            let status = RegisterEventHotKey(keyCode, mods, hkId, GetApplicationEventTarget(), 0, &ref)
+            if status == noErr {
+                hotKeyRefs.append(ref)
+            }
+        }
+    }
+
+    private func unregisterGlobalHotKeys() {
+        for ref in hotKeyRefs {
+            if let r = ref {
+                UnregisterEventHotKey(r)
+            }
+        }
+        hotKeyRefs.removeAll()
+    }
+
+    func handleGlobalHotKey(id: UInt32) {
+        guard panel != nil else { return }
+        switch id {
+        case 1: // ⌃⌥P: Toggle Show / Hide (or un-tuck from Edge Peek)
+            if userHidden || !panel.isVisible {
+                userHidden = false
+                panel.orderFrontRegardless()
+                if prefs.edgePeek != nil {
+                    setEdgePeekRevealed(true, animated: true)
+                }
+            } else if prefs.edgePeek != nil && !edgePeekRevealed {
+                setEdgePeekRevealed(true, animated: true)
+            } else {
+                if expanded {
+                    expanded = false
+                    webView.evaluateJavaScript("window.__petOverlay && window.__petOverlay.collapsePopover()", completionHandler: nil)
+                }
+                if inputFocused { setInputFocusMode(false) }
+                userHidden = true
+                panel.orderOut(nil)
+            }
+        case 2: // ⌃⌥K: Summon & Open Quick Compose / Reply
+            userHidden = false
+            panel.orderFrontRegardless()
+            if prefs.edgePeek != nil && !edgePeekRevealed {
+                setEdgePeekRevealed(true, animated: true)
+            }
+            if miniMode {
+                applyMiniMode(false, notifyJs: true)
+            }
+            webView.evaluateJavaScript("window.__petOverlay && window.__petOverlay.openQuickCompose()", completionHandler: nil)
+        case 3: // ⌃⌥M: Toggle Mini Capsule Mode
+            userHidden = false
+            panel.orderFrontRegardless()
+            applyMiniMode(!miniMode, notifyJs: true)
+        default:
+            break
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Continuous Zoom Scaling & Mini Mode Helpers
+    // -----------------------------------------------------------------------
+    private func applyScale(_ rawScale: CGFloat, notifyJs: Bool, showHud: Bool) {
+        var clamped = min(1.65, max(0.60, rawScale))
+        // Gentle snap detent near 100%
+        if abs(clamped - 1.0) < 0.018 { clamped = 1.0 }
+        let rounded = (Double(clamped) * 100.0).rounded() / 100.0
+        prefs.scale = rounded
+        prefs.size = rounded < 0.88 ? "small" : (rounded > 1.15 ? "large" : "medium")
+        if miniMode {
+            applyMiniMode(false, notifyJs: true)
+        }
+        applyDesiredSizeIfNeeded()
+        if notifyJs {
+            let hudArg = showHud ? "true" : "false"
+            webView.evaluateJavaScript("window.__petOverlay && window.__petOverlay.setScale(\(rounded), \(hudArg))", completionHandler: nil)
+        }
+        zoomSaveTimer?.invalidate()
+        zoomSaveTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
+            self?.savePrefs()
+        }
+    }
+
+    func petWebViewDidZoom(deltaScale: CGFloat) {
+        let next = currentScale() * (1.0 + deltaScale)
+        applyScale(next, notifyJs: true, showHud: true)
+    }
+
+    private func applyMiniMode(_ on: Bool, notifyJs: Bool) {
+        if miniMode == on { return }
+        miniMode = on
+        prefs.miniMode = on
+        if on && expanded {
+            expanded = false
+        }
+        savePrefs()
+        applyDesiredSizeIfNeeded()
+        if notifyJs {
+            webView.evaluateJavaScript("window.__petOverlay && window.__petOverlay.setMiniMode(\(on ? "true" : "false"))", completionHandler: nil)
+        }
+        if prefs.attachMode == "desktop", prefs.edgePeek != nil {
+            applyEdgePeekPosition(animated: true)
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Wave 2: Screen Edge-Docking Peek ("偷看")
+    // -----------------------------------------------------------------------
+    private func activeScreen(for rect: NSRect) -> NSScreen {
+        let mid = NSPoint(x: rect.midX, y: rect.midY)
+        return NSScreen.screens.first(where: { $0.frame.contains(mid) })
+            ?? NSScreen.screens.first(where: { $0.frame.intersects(rect) })
+            ?? NSScreen.main
+            ?? NSScreen.screens[0]
+    }
+
+    private func edgePeekOrigin(for side: String, size: NSSize, revealed: Bool) -> NSPoint {
+        let cur = panel?.frame ?? NSRect(x: prefs.desktopX ?? 0, y: prefs.desktopY ?? 80, width: size.width, height: size.height)
+        let scr = activeScreen(for: cur)
+        let vf = scr.visibleFrame
+        let y = min(max(cur.origin.y, vf.minY + 10), max(vf.minY + 10, vf.maxY - size.height - 10))
+        let x: CGFloat
+        if revealed {
+            x = (side == "left") ? (vf.minX + 10) : (vf.maxX - size.width - 10)
+        } else {
+            let visibleStrip: CGFloat = miniMode ? 46 : (hasUrgentAlert ? 78 : 58)
+            x = (side == "left") ? (vf.minX - size.width + visibleStrip) : (vf.maxX - visibleStrip)
+        }
+        return NSPoint(x: x.rounded(), y: y.rounded())
+    }
+
+    private func pushEdgePeekToJs() {
+        let side = prefs.edgePeek ?? ""
+        let rev = edgePeekRevealed ? "true" : "false"
+        webView?.evaluateJavaScript("window.__petOverlay && window.__petOverlay.setEdgePeek('\(side)', \(rev))", completionHandler: nil)
+    }
+
+    private func applyEdgePeekPosition(animated: Bool) {
+        guard prefs.attachMode == "desktop", let side = prefs.edgePeek, panel != nil else { return }
+        let target = edgePeekOrigin(for: side, size: panel.frame.size, revealed: edgePeekRevealed)
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = edgePeekRevealed ? 0.22 : 0.26
+                ctx.timingFunction = CAMediaTimingFunction(name: edgePeekRevealed ? .easeOut : .easeInEaseOut)
+                panel.animator().setFrameOrigin(target)
+            }
+        } else {
+            panel.setFrameOrigin(target)
+        }
+        pushEdgePeekToJs()
+    }
+
+    private func setEdgePeekRevealed(_ revealed: Bool, animated: Bool) {
+        edgeTuckTimer?.invalidate()
+        edgeTuckTimer = nil
+        if edgePeekRevealed == revealed { return }
+        edgePeekRevealed = revealed
+        applyEdgePeekPosition(animated: animated)
+    }
+
+    private func setEdgePeekDock(_ side: String?) {
+        edgeTuckTimer?.invalidate()
+        edgeTuckTimer = nil
+        prefs.edgePeek = side
+        if side != nil {
+            prefs.attachMode = "desktop"
+            edgePeekRevealed = false
+            savePrefs()
+            applyEdgePeekPosition(animated: true)
+            prefs.desktopY = Double(panel.frame.origin.y)
+            savePrefs()
+        } else {
+            edgePeekRevealed = true
+            let scr = activeScreen(for: panel.frame)
+            let vf = scr.visibleFrame
+            var nx = panel.frame.origin.x
+            if nx < vf.minX + 14 { nx = vf.minX + 14 }
+            if nx + panel.frame.width > vf.maxX - 14 { nx = vf.maxX - panel.frame.width - 14 }
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.22
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().setFrameOrigin(NSPoint(x: nx.rounded(), y: panel.frame.origin.y))
+            }
+            prefs.desktopX = Double(nx.rounded())
+            prefs.desktopY = Double(panel.frame.origin.y)
+            savePrefs()
+            pushEdgePeekToJs()
+        }
+    }
+
     @objc private func handleActiveSpaceChanged() {
         let reinforce = { [weak self] in
-            guard let self = self, self.panel != nil else { return }
+            guard let self = self, self.panel != nil, !self.userHidden else { return }
             self.panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
             self.panel.level = .statusBar
             if self.prefs.attachMode == "desktop" {
@@ -273,6 +580,7 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     }
 
     @objc private func handleScreenParametersChanged() {
+        guard !userHidden else { return }
         if prefs.attachMode == "desktop" {
             ensureOnScreen()
             panel.orderFrontRegardless()
@@ -371,22 +679,44 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             prefs.offsetFromRight = Double(agy.maxX - frame.maxX)
             prefs.offsetFromBottom = Double(frame.minY - agy.minY)
         } else {
-            // Gentle screen-edge magnetic snapping (within 24px of visible screen margins)
-            let anchor = NSPoint(x: frame.midX, y: frame.minY + 40)
-            if let scr = NSScreen.screens.first(where: { $0.frame.contains(anchor) }) ?? NSScreen.main {
-                let vf = scr.visibleFrame
-                let margin: CGFloat = 14
-                let snapThreshold: CGFloat = 26
-                if abs(frame.minX - vf.minX) < snapThreshold {
-                    frame.origin.x = vf.minX + margin
-                } else if abs(vf.maxX - frame.maxX) < snapThreshold {
-                    frame.origin.x = vf.maxX - frame.width - margin
-                }
-                if abs(frame.minY - vf.minY) < snapThreshold {
-                    frame.origin.y = vf.minY + margin
-                }
-                panel.setFrameOrigin(frame.origin)
+            let scr = activeScreen(for: frame)
+            let vf = scr.visibleFrame
+            // Pushing clearly past left or right screen wall activates Edge-Docking Peek ("偷看")!
+            if frame.minX < vf.minX - 28 {
+                prefs.edgePeek = "left"
+                edgePeekRevealed = false
+                prefs.desktopY = Double(frame.origin.y)
+                savePrefs()
+                applyEdgePeekPosition(animated: true)
+                return
+            } else if frame.maxX > vf.maxX + 28 {
+                prefs.edgePeek = "right"
+                edgePeekRevealed = false
+                prefs.desktopY = Double(frame.origin.y)
+                savePrefs()
+                applyEdgePeekPosition(animated: true)
+                return
             }
+
+            // Dragging back onto the screen naturally undocks Edge Peek
+            if prefs.edgePeek != nil {
+                prefs.edgePeek = nil
+                edgePeekRevealed = true
+                pushEdgePeekToJs()
+            }
+
+            // Gentle screen-edge magnetic snapping (within 26px of visible screen margins)
+            let margin: CGFloat = 14
+            let snapThreshold: CGFloat = 26
+            if abs(frame.minX - vf.minX) < snapThreshold {
+                frame.origin.x = vf.minX + margin
+            } else if abs(vf.maxX - frame.maxX) < snapThreshold {
+                frame.origin.x = vf.maxX - frame.width - margin
+            }
+            if abs(frame.minY - vf.minY) < snapThreshold {
+                frame.origin.y = vf.minY + margin
+            }
+            panel.setFrameOrigin(frame.origin)
             prefs.desktopX = Double(frame.origin.x)
             prefs.desktopY = Double(frame.origin.y)
         }
@@ -482,6 +812,13 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 
     private func ensureOnScreen() {
         guard panel != nil else { return }
+        if prefs.attachMode == "desktop", let side = prefs.edgePeek {
+            let target = edgePeekOrigin(for: side, size: panel.frame.size, revealed: edgePeekRevealed)
+            if abs(panel.frame.origin.x - target.x) > 2 || abs(panel.frame.origin.y - target.y) > 2 {
+                panel.setFrameOrigin(target)
+            }
+            return
+        }
         let frame = panel.frame
         let anchor = NSPoint(x: frame.midX, y: frame.minY + 40)
         if !isPointOnAnyScreen(anchor) {
@@ -504,16 +841,23 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     }
 
     private func applyDesiredSizeIfNeeded() {
+        guard panel != nil else { return }
         let desired = targetPanelSize()
         let old = panel.frame
         if abs(old.width - desired.width) > 1 || abs(old.height - desired.height) > 1 {
-            // Keep bottom-center (pet feet!) locked at the exact same pixel when expanding upward!
-            let nextRect = clampHorizontallyToScreen(NSRect(
-                x: old.midX - desired.width / 2,
-                y: old.minY,
-                width: desired.width,
-                height: desired.height
-            ))
+            let nextRect: NSRect
+            if prefs.attachMode == "desktop", let side = prefs.edgePeek {
+                let origin = edgePeekOrigin(for: side, size: desired, revealed: edgePeekRevealed)
+                nextRect = NSRect(origin: origin, size: desired)
+            } else {
+                // Keep bottom-center (pet feet!) locked at the exact same pixel when expanding/zooming!
+                nextRect = clampHorizontallyToScreen(NSRect(
+                    x: old.midX - desired.width / 2,
+                    y: old.minY,
+                    width: desired.width,
+                    height: desired.height
+                ))
+            }
             resizeGraceUntil = Date().addingTimeInterval(0.32)
             panel.setFrame(nextRect, display: true)
             let syncJs = "window.__petOverlay && window.__petOverlay.syncBounds && window.__petOverlay.syncBounds()"
@@ -528,6 +872,7 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 
     private func tickWindowAnchor() {
         guard !isDragging && !possibleDrag else { return }
+        if userHidden { return }
 
         applyDesiredSizeIfNeeded()
 
@@ -565,17 +910,41 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     }
 
     // -----------------------------------------------------------------------
-    // Global Mouse Gaze + Multi-Rect Click-Through
+    // Global Mouse Gaze + Multi-Rect Click-Through + Edge-Peek Hover Slide
     // -----------------------------------------------------------------------
     private func tickPointerAndHitTest() {
-        guard panel.isVisible else { return }
+        guard panel != nil, panel.isVisible else { return }
 
         let mouse = NSEvent.mouseLocation
         let frame = panel.frame
         let localX = mouse.x - frame.minX
         let localY = frame.maxY - mouse.y // CSS top-left coordinates
 
-        if isDragging || possibleDrag || menuOpen || inputFocused || (expanded && Date() < resizeGraceUntil && frame.contains(mouse)) {
+        // Edge-Docking Peek hover-to-slide-out & auto-tuck
+        if prefs.attachMode == "desktop", prefs.edgePeek != nil, !isDragging && !possibleDrag {
+            let hoverZone = frame.insetBy(dx: -8, dy: -6)
+            if hoverZone.contains(mouse) {
+                if !edgePeekRevealed {
+                    setEdgePeekRevealed(true, animated: true)
+                } else {
+                    edgeTuckTimer?.invalidate()
+                    edgeTuckTimer = nil
+                }
+            } else if edgePeekRevealed && !expanded && !inputFocused && !menuOpen {
+                if edgeTuckTimer == nil {
+                    edgeTuckTimer = Timer.scheduledTimer(withTimeInterval: 0.65, repeats: false) { [weak self] _ in
+                        guard let self = self else { return }
+                        self.edgeTuckTimer = nil
+                        if !self.expanded && !self.inputFocused && !self.menuOpen && !self.isDragging {
+                            self.setEdgePeekRevealed(false, animated: true)
+                        }
+                    }
+                }
+            }
+        }
+
+        let tuckedEdgeHover = (prefs.edgePeek != nil && !edgePeekRevealed && frame.contains(mouse))
+        if isDragging || possibleDrag || menuOpen || inputFocused || tuckedEdgeHover || (expanded && Date() < resizeGraceUntil && frame.contains(mouse)) {
             if panel.ignoresMouseEvents { panel.ignoresMouseEvents = false }
         } else {
             let pt = CGPoint(x: localX, y: localY)
@@ -586,12 +955,14 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             }
         }
 
-        let ix = Int(localX.rounded())
-        let iy = Int(localY.rounded())
-        if abs(ix - lastGazeX) >= 2 || abs(iy - lastGazeY) >= 2 {
-            lastGazeX = ix
-            lastGazeY = iy
-            webView.evaluateJavaScript("window.__petOverlay && window.__petOverlay.setGlobalPointer(\(ix),\(iy))", completionHandler: nil)
+        if !miniMode {
+            let ix = Int(localX.rounded())
+            let iy = Int(localY.rounded())
+            if abs(ix - lastGazeX) >= 2 || abs(iy - lastGazeY) >= 2 {
+                lastGazeX = ix
+                lastGazeY = iy
+                webView.evaluateJavaScript("window.__petOverlay && window.__petOverlay.setGlobalPointer(\(ix),\(iy))", completionHandler: nil)
+            }
         }
     }
 
@@ -617,7 +988,20 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         case "setExpanded":
             if let exp = body["expanded"] as? Bool {
                 expanded = exp
+                if exp && prefs.edgePeek != nil && !edgePeekRevealed {
+                    setEdgePeekRevealed(true, animated: true)
+                }
                 applyDesiredSizeIfNeeded()
+            }
+
+        case "setScale":
+            if let sc = body["scale"] as? Double {
+                applyScale(CGFloat(sc), notifyJs: false, showHud: false)
+            }
+
+        case "setMiniMode":
+            if let on = body["mini"] as? Bool {
+                applyMiniMode(on, notifyJs: false)
             }
 
         case "focusInput":
@@ -632,6 +1016,15 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 if expanded != exp {
                     expanded = exp
                     applyDesiredSizeIfNeeded()
+                }
+            }
+            if let on = body["mini"] as? Bool, on != miniMode {
+                applyMiniMode(on, notifyJs: false)
+            }
+            if let urgent = body["hasUrgentAlert"] as? Bool, urgent != hasUrgentAlert {
+                hasUrgentAlert = urgent
+                if prefs.edgePeek != nil && !edgePeekRevealed {
+                    applyEdgePeekPosition(animated: true)
                 }
             }
             if let id = body["activePetId"] as? String { activePetId = id }
@@ -724,24 +1117,73 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         petMenuItem.submenu = petSub
         menu.addItem(petMenuItem)
 
-        let sizeMenuItem = NSMenuItem(title: t("尺寸", "Size"), action: nil, keyEquivalent: "")
+        let pct = Int((Double(currentScale()) * 100.0).rounded())
+        let sizeMenuItem = NSMenuItem(title: t("尺寸缩放 (\(pct)%)", "Scale (\(pct)%)"), action: nil, keyEquivalent: "")
         sizeMenuItem.image = sfIcon("arrow.up.left.and.arrow.down.right")
         let sizeSub = NSMenu()
-        for (key, zhLbl, enLbl) in [
-            ("small", "小巧 (112px)", "Small"),
-            ("medium", "标准 (146px)", "Medium"),
-            ("large", "大号 (184px)", "Large"),
+
+        let zoomIn = NSMenuItem(title: t("放大 (+10%)", "Zoom In (+10%)"), action: #selector(menuZoomStep(_:)), keyEquivalent: "")
+        zoomIn.target = self
+        zoomIn.representedObject = Double(0.10)
+        zoomIn.image = sfIcon("plus.magnifyingglass")
+        sizeSub.addItem(zoomIn)
+
+        let zoomOut = NSMenuItem(title: t("缩小 (-10%)", "Zoom Out (-10%)"), action: #selector(menuZoomStep(_:)), keyEquivalent: "")
+        zoomOut.target = self
+        zoomOut.representedObject = Double(-0.10)
+        zoomOut.image = sfIcon("minus.magnifyingglass")
+        sizeSub.addItem(zoomOut)
+
+        let zoomReset = NSMenuItem(title: t("重置为 100%", "Reset to 100%"), action: #selector(menuSetScale(_:)), keyEquivalent: "")
+        zoomReset.target = self
+        zoomReset.representedObject = Double(1.0)
+        sizeSub.addItem(zoomReset)
+
+        sizeSub.addItem(.separator())
+        for (val, zhLbl, enLbl) in [
+            (0.70, "迷你 (70%)", "Tiny (70%)"),
+            (0.85, "小巧 (85%)", "Small (85%)"),
+            (1.00, "标准 (100%)", "Medium (100%)"),
+            (1.25, "大号 (125%)", "Large (125%)"),
+            (1.55, "超大 (155%)", "XL (155%)"),
         ] {
-            let mi = NSMenuItem(title: t(zhLbl, enLbl), action: #selector(menuSetSize(_:)), keyEquivalent: "")
+            let mi = NSMenuItem(title: t(zhLbl, enLbl), action: #selector(menuSetScale(_:)), keyEquivalent: "")
             mi.target = self
-            mi.representedObject = key
-            mi.state = (prefs.size == key) ? .on : .off
+            mi.representedObject = val
+            mi.state = (abs(Double(currentScale()) - val) < 0.04) ? .on : .off
             sizeSub.addItem(mi)
         }
         sizeMenuItem.submenu = sizeSub
         menu.addItem(sizeMenuItem)
 
-        let modeMenuItem = NSMenuItem(title: t("窗口模式", "Window Mode"), action: nil, keyEquivalent: "")
+        let miniItem = NSMenuItem(
+            title: miniMode ? t("退出迷你胶囊  ⌃⌥M", "Exit Mini Capsule  ⌃⌥M") : t("迷你胶囊模式  ⌃⌥M", "Mini Capsule Mode  ⌃⌥M"),
+            action: #selector(menuToggleMiniMode),
+            keyEquivalent: ""
+        )
+        miniItem.target = self
+        miniItem.image = sfIcon("capsule")
+        miniItem.state = miniMode ? .on : .off
+        menu.addItem(miniItem)
+
+        let peekMenuItem = NSMenuItem(title: t("贴边偷看", "Edge Peek"), action: nil, keyEquivalent: "")
+        peekMenuItem.image = sfIcon("sidebar.right")
+        let peekSub = NSMenu()
+        for (sideOpt, zhLbl, enLbl) in [
+            ("", "自由悬浮（关闭贴边）", "Off (Free Floating)"),
+            ("right", "贴右侧屏幕边缘偷看", "Dock to Right Edge"),
+            ("left", "贴左侧屏幕边缘偷看", "Dock to Left Edge"),
+        ] {
+            let mi = NSMenuItem(title: t(zhLbl, enLbl), action: #selector(menuSetEdgePeek(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = sideOpt
+            mi.state = ((prefs.edgePeek ?? "") == sideOpt) ? .on : .off
+            peekSub.addItem(mi)
+        }
+        peekMenuItem.submenu = peekSub
+        menu.addItem(peekMenuItem)
+
+        let modeMenuItem = NSMenuItem(title: t("窗口与快捷键", "Window & Hotkeys"), action: nil, keyEquivalent: "")
         modeMenuItem.image = sfIcon("macwindow")
         let modeSub = NSMenu()
 
@@ -756,6 +1198,16 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         attachItem.representedObject = "antigravity"
         attachItem.state = (prefs.attachMode == "antigravity") ? .on : .off
         modeSub.addItem(attachItem)
+
+        modeSub.addItem(.separator())
+        let hkItem = NSMenuItem(
+            title: t("全局快捷键（⌃⌥P 显隐 · ⌃⌥K 输入 · ⌃⌥M 胶囊）", "Global Hotkeys (⌃⌥P Hide · ⌃⌥K Compose · ⌃⌥M Mini)"),
+            action: #selector(menuToggleHotkeys),
+            keyEquivalent: ""
+        )
+        hkItem.target = self
+        hkItem.state = (prefs.hotkeysEnabled != false) ? .on : .off
+        modeSub.addItem(hkItem)
 
         modeSub.addItem(.separator())
         let resetItem = NSMenuItem(title: t("复位至右下角", "Reset to Bottom-Right"), action: #selector(menuResetPosition), keyEquivalent: "")
@@ -802,18 +1254,45 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         }
     }
 
-    @objc private func menuSetSize(_ sender: NSMenuItem) {
-        guard let sz = sender.representedObject as? String else { return }
-        prefs.size = sz
+    @objc private func menuSetScale(_ sender: NSMenuItem) {
+        guard let val = sender.representedObject as? Double else { return }
+        applyScale(CGFloat(val), notifyJs: true, showHud: true)
+    }
+
+    @objc private func menuZoomStep(_ sender: NSMenuItem) {
+        guard let delta = sender.representedObject as? Double else { return }
+        applyScale(currentScale() + CGFloat(delta), notifyJs: true, showHud: true)
+    }
+
+    @objc private func menuToggleMiniMode() {
+        applyMiniMode(!miniMode, notifyJs: true)
+    }
+
+    @objc private func menuSetEdgePeek(_ sender: NSMenuItem) {
+        let side = (sender.representedObject as? String) ?? ""
+        setEdgePeekDock(side.isEmpty ? nil : side)
+    }
+
+    @objc private func menuToggleHotkeys() {
+        let next = !(prefs.hotkeysEnabled != false)
+        prefs.hotkeysEnabled = next
         savePrefs()
-        webView.evaluateJavaScript("window.__petOverlay && window.__petOverlay.setSize('\(sz)')", completionHandler: nil)
-        applyDesiredSizeIfNeeded()
+        if next {
+            registerGlobalHotKeys()
+        } else {
+            unregisterGlobalHotKeys()
+        }
     }
 
     @objc private func menuSetAttach(_ sender: NSMenuItem) {
         guard let mode = sender.representedObject as? String else { return }
         prefs.prefsVersion = 2
         prefs.attachMode = mode
+        if mode == "antigravity" && prefs.edgePeek != nil {
+            prefs.edgePeek = nil
+            edgePeekRevealed = true
+            pushEdgePeekToJs()
+        }
         if mode == "desktop" {
             prefs.desktopX = Double(panel.frame.origin.x)
             prefs.desktopY = Double(panel.frame.origin.y)
@@ -826,6 +1305,9 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     }
 
     @objc private func menuResetPosition() {
+        prefs.edgePeek = nil
+        edgePeekRevealed = true
+        pushEdgePeekToJs()
         prefs.offsetFromRight = 36
         prefs.offsetFromBottom = 14
         if prefs.attachMode == "desktop" {

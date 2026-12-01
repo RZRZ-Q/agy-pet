@@ -121,6 +121,28 @@ try {
     }).then((r) => r.json());
     assert.equal(afterScene.profile.scene, 'garden');
 
+    // Continuous size scaling + clamping validation
+    const afterScale = await fetch(`${baseUrl}/api/interact`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ action: 'set-scale', scale: 1.35, conversationId: testConvId }),
+    }).then((r) => r.json());
+    assert.equal(afterScale.profile.petScale, 1.35);
+
+    const clampedHi = await fetch(`${baseUrl}/api/interact`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ action: 'set-scale', scale: 9.9, conversationId: testConvId }),
+    }).then((r) => r.json());
+    assert.equal(clampedHi.profile.petScale, 1.65);
+
+    const clampedLo = await fetch(`${baseUrl}/api/interact`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ action: 'set-scale', scale: 0.1, conversationId: testConvId }),
+    }).then((r) => r.json());
+    assert.equal(clampedLo.profile.petScale, 0.6);
+
     // Validate new-session endpoint rejects empty payload cleanly
     const badNew = await fetch(`${baseUrl}/api/sessions/new`, {
       method: 'POST',
