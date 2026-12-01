@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 /**
- * Smoke test suite for Antigravity Pet:
+ * Smoke test suite for AGY Pet:
  * 1. Hook recorder stdin/stdout contract (fast <100ms, always returns `{}`, updates hook_state.json)
  * 2. Live sidecar HTTP startup, auth enforcement, pet discovery (built-in + Codex ~/.codex/pets if present)
- * 3. Care interactions (pet, feed, select-pet, set-scene, toggle-subagents) & XP persistence
- * 4. Spritesheet serving endpoint if any Codex pet is present on disk
+ * 3. Care interactions (pet, feed, select-pet, set-scene, set-scale, toggle-subagents) & XP persistence
+ * 4. 1-PNG custom pet upload, image serving, and safe deletion E2E contract
+ * 5. Spritesheet serving endpoint & SSE/poll focus bridge delivery
  */
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +19,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, '..');
 
 const tmpData = mkdtempSync(join(tmpdir(), 'agy-pet-test-'));
+// Seed an isolated empty profile so startup skips legacy host-data migration during tests
+writeFileSync(join(tmpData, 'profile.json'), '{}', 'utf8');
 
 try {
   // 1. Test lifecycle hook script (PostToolUse + Stop)
@@ -142,6 +145,51 @@ try {
       body: JSON.stringify({ action: 'set-scale', scale: 0.1, conversationId: testConvId }),
     }).then((r) => r.json());
     assert.equal(clampedLo.profile.petScale, 0.6);
+
+    // 1-PNG Instant Pet upload -> serve -> delete E2E flow
+    const tinyPngDataUrl =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const badUpload = await fetch(`${baseUrl}/api/pets/upload`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ name: 'Invalid', dataUrl: 'data:text/plain;base64,aGk=' }),
+    });
+    assert.equal(badUpload.status, 400);
+
+    const uploadSnap = await fetch(`${baseUrl}/api/pets/upload`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ name: 'Smoke Blob', dataUrl: tinyPngDataUrl, conversationId: testConvId }),
+    }).then((r) => r.json());
+    const uploadedPet = uploadSnap.pets.find((p) => p.kind === 'single_image' && p.displayName === 'Smoke Blob');
+    assert.ok(uploadedPet, 'Uploaded 1-PNG pet should be discovered immediately');
+    assert.equal(uploadedPet.deletable, true);
+    assert.equal(uploadSnap.profile.activePetId, uploadedPet.id);
+
+    const uploadedSheetRes = await fetch(`${baseUrl}${uploadedPet.sheetUrl}&token=${encodeURIComponent(token)}`);
+    assert.equal(uploadedSheetRes.status, 200);
+    assert.match(uploadedSheetRes.headers.get('content-type') || '', /image\/png/i);
+    const uploadedBuf = Buffer.from(await uploadedSheetRes.arrayBuffer());
+    assert.equal(uploadedBuf[0], 0x89);
+    assert.equal(uploadedBuf[1], 0x50);
+    assert.equal(uploadedBuf[2], 0x4e);
+    assert.equal(uploadedBuf[3], 0x47);
+
+    const badDelete = await fetch(`${baseUrl}/api/pets/delete`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ petId: 'builtin:mochi', conversationId: testConvId }),
+    });
+    assert.equal(badDelete.status, 400);
+
+    const afterDeleteSnap = await fetch(`${baseUrl}/api/pets/delete`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ petId: uploadedPet.id, conversationId: testConvId }),
+    }).then((r) => r.json());
+    assert.ok(!afterDeleteSnap.pets.some((p) => p.id === uploadedPet.id), 'Deleted 1-PNG pet must be removed');
+    assert.notEqual(afterDeleteSnap.profile.activePetId, uploadedPet.id);
+    console.log('[PASS] Verified 1-PNG pet upload, sheet serving, and deletion');
 
     // Validate new-session endpoint rejects empty payload cleanly
     const badNew = await fetch(`${baseUrl}/api/sessions/new`, {

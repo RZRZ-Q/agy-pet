@@ -1966,6 +1966,53 @@ html.overlay-mode .overlay-dock {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--fg) 7%, transparent);
 }
 
+.secondary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--well);
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.secondary-btn:hover {
+  background: var(--surface);
+  border-color: var(--accent-ring);
+}
+
+.pet-delete-btn {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.58);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 120ms ease, background-color 120ms ease;
+}
+
+.pet-card:hover .pet-delete-btn {
+  opacity: 1;
+}
+
+.pet-delete-btn:hover {
+  background: #ef4444;
+}
+
 .primary-btn {
   display: inline-flex;
   align-items: center;

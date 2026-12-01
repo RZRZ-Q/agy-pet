@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Ultra-fast (<15ms), read-only Antigravity lifecycle hook recorder for Antigravity Pet.
+ * Ultra-fast (<15ms), read-only Antigravity lifecycle hook recorder for AGY Pet.
  * Reads hook event JSON from stdin, atomically updates PLUGIN_DATA/hook_state.json,
  * and always outputs `{}` (never modifies tool execution or permissions).
  */
@@ -11,7 +11,7 @@ import { join } from 'node:path';
 function getDataDir() {
   return (
     process.env.PLUGIN_DATA ||
-    join(homedir(), '.gemini', 'antigravity', 'sidecar_data', 'antigravity-pet', 'pet', 'data')
+    join(homedir(), '.gemini', 'antigravity', 'sidecar_data', 'agy-pet', 'pet', 'data')
   );
 }
 

@@ -5,4 +5,5 @@ node_modules/
 tmp/
 __pycache__/
 *.py[cod]
+native/macos/agy-pet-overlay
 native/macos/antigravity-pet-overlay

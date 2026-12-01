@@ -10,11 +10,13 @@
 
 import { execFileSync, spawn } from 'node:child_process';
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
@@ -93,12 +95,40 @@ const PRELOAD_JS = loadPreloadJs();
 // ---------------------------------------------------------------------------
 // Data directories & persistent pet profile store
 // ---------------------------------------------------------------------------
+let legacyMigrated = false;
+
+function migrateLegacyDataIfNeeded(targetDir) {
+  if (legacyMigrated) return;
+  legacyMigrated = true;
+  const targetProfile = join(targetDir, 'profile.json');
+  if (existsSync(targetProfile)) return;
+  const legacyDir = join(HOME_DIR, '.gemini', 'antigravity', 'sidecar_data', 'antigravity-pet', 'pet', 'data');
+  if (resolve(legacyDir) === resolve(targetDir) || !existsSync(legacyDir)) return;
+  try {
+    for (const name of ['profile.json', 'overlay_prefs.json']) {
+      const src = join(legacyDir, name);
+      const dst = join(targetDir, name);
+      if (existsSync(src) && !existsSync(dst)) {
+        cpSync(src, dst);
+      }
+    }
+    const legacyPets = join(legacyDir, 'pets');
+    const dstPets = join(targetDir, 'pets');
+    if (existsSync(legacyPets) && !existsSync(dstPets)) {
+      cpSync(legacyPets, dstPets, { recursive: true });
+    }
+  } catch {
+    // Non-fatal: start fresh if legacy copy fails
+  }
+}
+
 function getPersistentDataDir() {
   const dir = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR
     ? resolve(process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR)
-    : join(HOME_DIR, '.gemini', 'antigravity', 'sidecar_data', 'antigravity-pet', 'pet', 'data');
+    : join(HOME_DIR, '.gemini', 'antigravity', 'sidecar_data', 'agy-pet', 'pet', 'data');
   try {
     mkdirSync(dir, { recursive: true });
+    migrateLegacyDataIfNeeded(dir);
   } catch {
     // ignore
   }
@@ -107,9 +137,12 @@ function getPersistentDataDir() {
 
 function getHookDataDirs() {
   const dirs = [getPersistentDataDir()];
-  // Plugin hooks get PLUGIN_DATA (often under ~/.gemini/antigravity/plugin_data/antigravity-pet or sidecar_data)
+  // Support both new `agy-pet` and legacy `antigravity-pet` plugin data directories seamlessly
   const candidates = [
     process.env.PLUGIN_DATA,
+    join(HOME_DIR, '.gemini', 'antigravity', 'plugin_data', 'agy-pet'),
+    join(HOME_DIR, '.gemini', 'config', 'plugin_data', 'agy-pet'),
+    join(HOME_DIR, '.gemini', 'antigravity', 'sidecar_data', 'agy-pet', 'pet', 'data'),
     join(HOME_DIR, '.gemini', 'antigravity', 'plugin_data', 'antigravity-pet'),
     join(HOME_DIR, '.gemini', 'config', 'plugin_data', 'antigravity-pet'),
     join(HOME_DIR, '.gemini', 'antigravity', 'sidecar_data', 'antigravity-pet', 'pet', 'data'),
@@ -268,13 +301,17 @@ function discoverAllPets() {
       } catch {
         continue;
       }
-      const relSheet = meta.spritesheetPath || 'spritesheet.webp';
+      const isSingleImage = meta.kind === 'single_image';
+      const relSheet = isSingleImage
+        ? (meta.imagePath || meta.spritesheetPath || 'image.png')
+        : (meta.spritesheetPath || 'spritesheet.webp');
       let sheetPath = resolve(petDir, relSheet);
       if (!existsSync(sheetPath)) {
-        const pngFallback = join(petDir, 'spritesheet.png');
-        const webpFallback = join(petDir, 'spritesheet.webp');
-        if (existsSync(pngFallback)) sheetPath = pngFallback;
-        else if (existsSync(webpFallback)) sheetPath = webpFallback;
+        const fallbacks = isSingleImage
+          ? ['image.png', 'image.webp', 'image.jpg', 'image.jpeg', 'pet.png']
+          : ['spritesheet.png', 'spritesheet.webp'];
+        const found = fallbacks.map((f) => join(petDir, f)).find((p) => existsSync(p));
+        if (found) sheetPath = found;
         else continue;
       }
       if (!sheetPath.startsWith(petDir)) continue; // path traversal guard
@@ -286,14 +323,16 @@ function discoverAllPets() {
         id,
         rawId,
         displayName: meta.displayName || meta.name || ent.name,
-        description: meta.description || `${source} spritesheet companion`,
+        description: meta.description || (isSingleImage ? '1-PNG animated companion' : `${source} spritesheet companion`),
+        descriptionZh: meta.descriptionZh || (isSingleImage ? '单图生成的弹性动态伴宠' : undefined),
         source,
-        kind: 'spritesheet',
+        kind: isSingleImage ? 'single_image' : 'spritesheet',
+        deletable: source === 'hatched' && isSingleImage,
         spriteVersion,
         gazeAnchor: meta.gazeAnchor || { x: 0.5, y: 0.3 },
         animation: meta.animation || null,
         sheetUrl: `/api/pets/sheet?id=${encodeURIComponent(id)}`,
-        accent: source === 'codex' ? '#8b5cf6' : '#10b981',
+        accent: source === 'codex' ? '#8b5cf6' : (isSingleImage ? '#ec4899' : '#10b981'),
       };
       nextMap.set(id, { dir: petDir, sheetPath, item });
       sprites.push(item);
@@ -859,7 +898,7 @@ function sendFocusToClient(entry, reqObj) {
     entry.res.write(`data: ${payload}\n\n`);
     reqObj.triedIds.add(entry.meta.id);
     console.log(
-      `[antigravity-pet] focus req=${reqObj.reqId} target=${reqObj.conversationId.slice(0, 8)} via=sse#${entry.meta.id} tier=${entry.tier} vis=${entry.meta.visible ? 1 : 0}`
+      `[agy-pet] focus req=${reqObj.reqId} target=${reqObj.conversationId.slice(0, 8)} via=sse#${entry.meta.id} tier=${entry.tier} vis=${entry.meta.visible ? 1 : 0}`
     );
     return true;
   } catch {
@@ -1097,7 +1136,7 @@ function resolveActiveConversationId() {
 // ---------------------------------------------------------------------------
 const OVERLAY_DIR = resolve(__dirname, '..', '..', 'native', 'macos');
 const OVERLAY_SWIFT = join(OVERLAY_DIR, 'PetOverlay.swift');
-const OVERLAY_BIN = join(OVERLAY_DIR, 'antigravity-pet-overlay');
+const OVERLAY_BIN = join(OVERLAY_DIR, 'agy-pet-overlay');
 let overlayChild = null;
 
 function isOverlayRunning() {
@@ -1229,7 +1268,7 @@ function readJsonBody(req) {
     let body = '';
     req.on('data', (c) => {
       body += c.toString('utf8');
-      if (body.length > 2 * 1024 * 1024) {
+      if (body.length > 6 * 1024 * 1024) {
         rejectBody(new Error('Body too large'));
         req.destroy();
       }
@@ -1323,7 +1362,81 @@ const server = createServer(async (req, res) => {
       return;
     }
 
-    // Serve discovered Codex / Hatched spritesheet image securely by ID
+    // Upload a single static PNG / WebP / JPEG image to create an instant animated companion
+    if (req.method === 'POST' && pathname === '/api/pets/upload') {
+      const data = await readJsonBody(req);
+      const dataUrl = String(data.dataUrl || '');
+      const m = /^data:image\/(png|webp|jpeg|jpg);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+      if (!m) {
+        sendJson(res, 400, { error: 'Please upload a valid PNG, WebP, or JPEG image.' });
+        return;
+      }
+      const ext = m[1] === 'jpeg' ? 'jpg' : m[1];
+      const buf = Buffer.from(m[2], 'base64');
+      if (buf.length === 0 || buf.length > 4 * 1024 * 1024) {
+        sendJson(res, 400, { error: 'Image size must be under 4 MB.' });
+        return;
+      }
+      const displayName = String(data.name || '').trim().slice(0, 32) || 'My Pet';
+      const slugBase = displayName
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 24) || 'custom';
+      const rawId = `${slugBase}-${Date.now().toString(36).slice(-4)}`;
+      const petsRoot = join(getPersistentDataDir(), 'pets');
+      const petDir = join(petsRoot, rawId);
+      mkdirSync(petDir, { recursive: true });
+      const imageFile = `image.${ext}`;
+      writeFileSync(join(petDir, imageFile), buf);
+      writeFileSync(
+        join(petDir, 'pet.json'),
+        JSON.stringify(
+          {
+            id: rawId,
+            displayName,
+            kind: 'single_image',
+            imagePath: imageFile,
+            description: 'Custom 1-PNG procedurally animated companion',
+            descriptionZh: '单图导入的弹性动态伴宠',
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+      const profile = readProfile();
+      profile.activePetId = `hatched:${rawId}`;
+      writeProfile(profile);
+      discoverAllPets();
+      const convId = data.conversationId || process.env.ANTIGRAVITY_CONVERSATION_ID || resolveActiveConversationId();
+      sendJson(res, 200, await buildLiveSnapshot(convId));
+      return;
+    }
+
+    // Delete a user-uploaded 1-PNG custom pet cleanly (never touches ~/.codex/pets/ or builtins)
+    if (req.method === 'POST' && pathname === '/api/pets/delete') {
+      const data = await readJsonBody(req);
+      const petId = String(data.petId || '');
+      const entry = discoveredSpriteMap.get(petId);
+      const petsRoot = resolve(getPersistentDataDir(), 'pets');
+      if (!entry || !entry.item?.deletable || !resolve(entry.dir).startsWith(petsRoot + '/')) {
+        sendJson(res, 400, { error: 'This companion cannot be deleted.' });
+        return;
+      }
+      rmSync(entry.dir, { recursive: true, force: true });
+      const profile = readProfile();
+      if (profile.activePetId === petId) {
+        profile.activePetId = '';
+        writeProfile(profile);
+      }
+      discoverAllPets();
+      const convId = data.conversationId || process.env.ANTIGRAVITY_CONVERSATION_ID || resolveActiveConversationId();
+      sendJson(res, 200, await buildLiveSnapshot(convId));
+      return;
+    }
+
+    // Serve discovered Codex / Hatched spritesheet or 1-PNG image securely by ID
     if (req.method === 'GET' && pathname === '/api/pets/sheet') {
       const id = url.searchParams.get('id') || '';
       if (!discoveredSpriteMap.has(id)) discoverAllPets();
@@ -1521,7 +1634,7 @@ const server = createServer(async (req, res) => {
               parentConversationId: pendingFocus.parentConversationId,
             };
             console.log(
-              `[antigravity-pet] focus req=${pendingFocus.reqId} target=${pendingFocus.conversationId.slice(0, 8)} via=poll(${bridgeId}) vis=${isVisible ? 1 : 0}`
+              `[agy-pet] focus req=${pendingFocus.reqId} target=${pendingFocus.conversationId.slice(0, 8)} via=poll(${bridgeId}) vis=${isVisible ? 1 : 0}`
             );
           }
         }
@@ -1592,7 +1705,7 @@ const server = createServer(async (req, res) => {
 
 server.listen(PORT, BIND_HOST, () => {
   ACTIVE_PORT = server.address().port;
-  console.log(`[antigravity-pet] listening on http://${BIND_HOST}:${ACTIVE_PORT}`);
+  console.log(`[agy-pet] listening on http://${BIND_HOST}:${ACTIVE_PORT}`);
   if (
     process.platform === 'darwin' &&
     PORT !== 0 &&

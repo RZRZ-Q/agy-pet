@@ -15,6 +15,7 @@ struct OverlayPrefs: Codable {
     var miniMode: Bool? = false        // Wave 2: compact Dynamic-Island-style capsule
     var edgePeek: String? = nil        // Wave 2: nil | "left" | "right" screen-edge peek
     var hotkeysEnabled: Bool? = true   // Wave 2: zero-permission Carbon global hotkeys
+    var hideInFullscreen: Bool? = true // Auto-hide floating pet during fullscreen apps/games
     var offsetFromRight: Double = 36
     var offsetFromBottom: Double = 14
     var desktopX: Double? = nil
@@ -131,6 +132,7 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     private var expanded: Bool = false
     private var miniMode: Bool = false
     private var userHidden: Bool = false
+    private var fullscreenHidden: Bool = false
     private var hasUrgentAlert: Bool = false
     private var edgePeekRevealed: Bool = true
     private var inputFocused: Bool = false
@@ -936,9 +938,60 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         }
     }
 
+    private func isOtherAppFullscreen() -> Bool {
+        guard let front = NSWorkspace.shared.frontmostApplication else { return false }
+        let frontPid = front.processIdentifier
+        if frontPid == ProcessInfo.processInfo.processIdentifier { return false }
+        let frontName = front.localizedName ?? ""
+        if frontName == "Antigravity" || frontName == "Finder" || frontName == "Dock" { return false }
+
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return false }
+
+        for info in list {
+            let layer = (info[kCGWindowLayer as String] as? Int) ?? 0
+            if layer != 0 { continue }
+            let ownerPid = (info[kCGWindowOwnerPID as String] as? Int32) ?? 0
+            if ownerPid != frontPid { continue }
+            guard let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
+                  let cgRect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) else {
+                continue
+            }
+            // True macOS fullscreen covers the entire display frame (including the menu bar),
+            // whereas a maximized normal window leaves menu bar / dock visible.
+            for scr in screens {
+                if cgRect.width >= scr.frame.width - 2 && cgRect.height >= scr.frame.height - 2 {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     private func tickWindowAnchor() {
         guard !isDragging && !possibleDrag else { return }
         if userHidden { return }
+
+        if prefs.hideInFullscreen != false && !menuOpen && !expanded && !inputFocused {
+            let fs = isOtherAppFullscreen()
+            if fs {
+                if !fullscreenHidden {
+                    fullscreenHidden = true
+                    if panel.isVisible { panel.orderOut(nil) }
+                }
+                return
+            } else if fullscreenHidden {
+                fullscreenHidden = false
+                if prefs.attachMode == "desktop" && !panel.isVisible {
+                    panel.orderFrontRegardless()
+                }
+            }
+        } else if fullscreenHidden {
+            fullscreenHidden = false
+        }
 
         applyDesiredSizeIfNeeded()
 
@@ -1291,6 +1344,15 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         modeSub.addItem(attachItem)
 
         modeSub.addItem(.separator())
+        let fsItem = NSMenuItem(
+            title: t("全屏应用 / 游戏时自动隐藏", "Auto-Hide in Fullscreen Apps"),
+            action: #selector(menuToggleFullscreenHide),
+            keyEquivalent: ""
+        )
+        fsItem.target = self
+        fsItem.state = (prefs.hideInFullscreen != false) ? .on : .off
+        modeSub.addItem(fsItem)
+
         let hkItem = NSMenuItem(
             title: t("全局快捷键（⌃⌥P 显隐 · ⌃⌥K 输入 · ⌃⌥M 胶囊）", "Global Hotkeys (⌃⌥P Hide · ⌃⌥K Compose · ⌃⌥M Mini)"),
             action: #selector(menuToggleHotkeys),
@@ -1370,6 +1432,18 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         setEdgePeekDock(side.isEmpty ? nil : side)
     }
 
+    @objc private func menuToggleFullscreenHide() {
+        let next = !(prefs.hideInFullscreen != false)
+        prefs.hideInFullscreen = next
+        savePrefs()
+        if !next && fullscreenHidden {
+            fullscreenHidden = false
+            if !userHidden && !panel.isVisible {
+                panel.orderFrontRegardless()
+            }
+        }
+    }
+
     @objc private func menuToggleHotkeys() {
         let next = !(prefs.hotkeysEnabled != false)
         prefs.hotkeysEnabled = next
@@ -1439,7 +1513,7 @@ final class PetOverlayApp: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 // CLI Entrypoint
 // ---------------------------------------------------------------------------
 var argUrl = ""
-var argDataDir = NSHomeDirectory() + "/.gemini/antigravity/sidecar_data/antigravity-pet/pet/data"
+var argDataDir = NSHomeDirectory() + "/.gemini/antigravity/sidecar_data/agy-pet/pet/data"
 var argParentPid: Int32 = 0
 var argLang = Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true ? "zh" : "en"
 
@@ -1455,7 +1529,7 @@ while idx < args.count {
 }
 
 if argUrl.isEmpty {
-    fputs("Usage: antigravity-pet-overlay --url <http://127.0.0.1:PORT/?token=...&overlay=1>\n", stderr)
+    fputs("Usage: agy-pet-overlay --url <http://127.0.0.1:PORT/?token=...&overlay=1>\n", stderr)
     exit(2)
 }
 

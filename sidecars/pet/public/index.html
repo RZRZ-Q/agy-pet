@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Antigravity Pet</title>
+  <title>AGY Pet</title>
   <script src="/preload.js"></script>
   <link rel="stylesheet" href="/styles.css">
   <script>
@@ -275,6 +275,23 @@
           <button class="state-chip" data-mood="failed" type="button" data-i18n="moodFailed">Error</button>
           <button class="state-chip" data-mood="sleeping" type="button" data-i18n="moodSleeping">Resting</button>
         </div>
+      </section>
+
+      <section class="drawer-sec">
+        <div class="sec-label" data-i18n="sectionImportPng">Import 1-PNG Companion</div>
+        <div class="hatch-form">
+          <input id="import-png-name" type="text" data-i18n-placeholder="importPngNamePlaceholder" placeholder="Companion name (optional)...">
+          <input id="import-png-file" type="file" accept="image/png,image/webp,image/jpeg" class="hidden">
+          <button id="btn-import-png" class="secondary-btn" type="button">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="17 8 12 3 7 8"></polyline>
+              <line x1="12" y1="3" x2="12" y2="15"></line>
+            </svg>
+            <span data-i18n="importPngAction">Upload PNG / WebP</span>
+          </button>
+        </div>
+        <div class="sec-hint" data-i18n="importPngHint">Drop any static PNG/WebP — instant breathing, hopping &amp; mood animations.</div>
       </section>
 
       <section class="drawer-sec">

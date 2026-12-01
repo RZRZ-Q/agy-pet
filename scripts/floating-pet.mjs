@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Standalone launcher for the Codex-style macOS transparent floating Antigravity Pet.
+ * Standalone launcher for the Codex-style macOS transparent floating AGY Pet.
  * Connects to the same real-time Antigravity Hooks + Codex Pets data directory.
  */
 import { spawn } from 'node:child_process';
@@ -34,7 +34,7 @@ server.stdout.on('data', async (chunk) => {
     body: JSON.stringify({ lang }),
   });
   const st = await res.json();
-  console.log(`[antigravity-pet] floating overlay started (pid=${st.pid}, port=${port})`);
+  console.log(`[agy-pet] floating overlay started (pid=${st.pid}, port=${port})`);
   // Poll until user closes the floating pet via right-click menu
   const timer = setInterval(async () => {
     try {

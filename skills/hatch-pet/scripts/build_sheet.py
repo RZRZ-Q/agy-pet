@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Pack a 4x2 generated pose grid image into a standard Codex-compatible
-8x9 (1536x1872, 192x208 cells) transparent spritesheet + pet.json for Antigravity Pet.
+8x9 (1536x1872, 192x208 cells) transparent spritesheet + pet.json for AGY Pet.
 
 Requires Pillow (PIL) for high-quality resampling and alpha chroma-keying.
 """

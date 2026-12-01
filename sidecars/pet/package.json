@@ -1,6 +1,6 @@
 {
-  "name": "antigravity-pet-sidecar",
-  "version": "0.1.0",
+  "name": "agy-pet-sidecar",
+  "version": "0.6.0",
   "type": "module",
-  "description": "Official Antigravity Pet sidecar server with Codex pet compatibility and live subagent/swarm sync"
+  "description": "Official AGY Pet sidecar server with Codex pet compatibility, 1-PNG companions, and live subagent/swarm sync"
 }

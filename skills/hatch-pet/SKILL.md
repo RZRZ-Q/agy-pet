@@ -1,18 +1,18 @@
 ---
 name: hatch-pet
-description: Hatch a brand-new custom companion pet (Codex-compatible spritesheet + pet.json) for the Antigravity Pet plugin using image generation and automatic spritesheet packing. Use when the user asks to hatch, create, generate, or design a custom pet or companion character.
+description: Hatch a brand-new custom companion pet (Codex-compatible spritesheet + pet.json) for the AGY Pet plugin using image generation and automatic spritesheet packing. Use when the user asks to hatch, create, generate, or design a custom pet or companion character.
 ---
 
 # Hatch a Custom Pet (`/hatch-pet`)
 
-This skill guides you to hatch a custom animated companion pet that works natively in **Antigravity Pet** (and is also compatible with the **Codex Pets v1 8×9 `192×208`** spritesheet format).
+This skill guides you to hatch a custom animated companion pet that works natively in **AGY Pet** (and is also compatible with the **Codex Pets v1 8×9 `192×208`** spritesheet format).
 
 ## Output Location
 
-Save every hatched pet into its own kebab-case folder inside the Antigravity Pet data directory:
+Save every hatched pet into its own kebab-case folder inside the AGY Pet data directory:
 
 ```text
-~/.gemini/antigravity/sidecar_data/antigravity-pet/pet/data/pets/<pet-id>/
+~/.gemini/antigravity/sidecar_data/agy-pet/pet/data/pets/<pet-id>/
 ├── pet.json
 └── spritesheet.png
 ```
@@ -46,7 +46,7 @@ python3 ./scripts/build_sheet.py \
   --id "<pet-id>" \
   --name "<Display Name>" \
   --desc "<Short description>" \
-  --out-dir "$HOME/.gemini/antigravity/sidecar_data/antigravity-pet/pet/data/pets/<pet-id>"
+  --out-dir "$HOME/.gemini/antigravity/sidecar_data/agy-pet/pet/data/pets/<pet-id>"
 ```
 
 What `build_sheet.py` automatically does:
@@ -57,4 +57,4 @@ What `build_sheet.py` automatically does:
 
 ### Step 3: Present the Newly Hatched Pet
 
-Confirm `pet.json` and `spritesheet.png` exist, then tell the user their new pet is ready in the **Wardrobe (`🐾`)** of `[Pet](sidecar://antigravity-pet/pet/)` (it auto-discovers on the very next poll without restarting Antigravity!).
+Confirm `pet.json` and `spritesheet.png` exist, then tell the user their new pet is ready in the **Wardrobe (`🐾`)** of `[Pet](sidecar://agy-pet/pet/)` (it auto-discovers on the very next poll without restarting Antigravity!).

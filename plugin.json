@@ -1,19 +1,19 @@
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
-  "name": "antigravity-pet",
-  "displayName": "Antigravity Pet",
-  "version": "0.5.0",
+  "name": "agy-pet",
+  "displayName": "AGY Pet",
+  "version": "0.6.0",
   "license": "MIT",
-  "description": "Official zero-patch pixel companion & Codex-style transparent floating pet for Google Antigravity — full Codex Pets (v1/v2 spritesheet & 16-angle gaze) compatibility, macOS frameless overlay mode, live hook/transcript sync, clickable subagent companions, and AI /hatch-pet creation.",
+  "description": "Official zero-patch desktop companion & Codex-style transparent floating pet for Google Antigravity — 1-PNG instant animated companions, full Codex Pets (v1/v2 & 16-angle gaze) compatibility, 4 pixel-art stages, macOS frameless overlay with fullscreen auto-hide, multi-session banners & clickable subagent swarms.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "RZRZ-Q",
     "url": "https://github.com/RZRZ-Q"
   },
-  "homepage": "https://github.com/RZRZ-Q/antigravity-pet",
-  "repository": "https://github.com/RZRZ-Q/antigravity-pet",
+  "homepage": "https://github.com/RZRZ-Q/agy-pet",
+  "repository": "https://github.com/RZRZ-Q/agy-pet",
   "suggestedPrompts": [
-    "Open the Antigravity Pet panel to watch my companion react to coding",
+    "Open the AGY Pet panel to watch my companion react to coding",
     "Hatch a custom cyberpunk shiba inu pet wearing neon sunglasses",
     "Start a multi-agent task and watch each subagent join the pet terrarium"
   ]

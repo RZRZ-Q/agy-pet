@@ -1,5 +1,5 @@
 /**
- * Antigravity Pet Frontend Controller
+ * AGY Pet Frontend Controller
  * Codex-style stacked & expandable floating banners, New Task / Reply compose switch,
  * hover-pause & persistent waiting/error alerts, swipe-to-dismiss, optimistic feedback,
  * double-click jump, hover-to-peek, live pet thumbnails, and Sidecar SSE jump bridge.
@@ -72,6 +72,9 @@
   const chkSubagents = $('chk-subagents');
   const btnDemoSwarm = $('btn-demo-swarm');
   const btnOverlay = $('btn-overlay');
+  const importPngNameEl = $('import-png-name');
+  const importPngFileEl = $('import-png-file');
+  const btnImportPngEl = $('btn-import-png');
   const hatchInputEl = $('hatch-input');
   const toastEl = $('toast');
 
@@ -1384,6 +1387,33 @@
 
       thumbWrap.append(thumbCanvas, check);
 
+      if (pet.deletable) {
+        const delBtn = document.createElement('span');
+        delBtn.className = 'pet-delete-btn';
+        delBtn.setAttribute('role', 'button');
+        delBtn.tabIndex = 0;
+        delBtn.title = t('deletePetTitle');
+        delBtn.setAttribute('aria-label', t('deletePetTitle'));
+        delBtn.innerHTML = ICONS.close;
+        const doDelete = async (ev) => {
+          ev.stopPropagation();
+          ev.preventDefault();
+          try {
+            const next = await apiPost('/api/pets/delete', {
+              petId: pet.id,
+              conversationId: convId(),
+            });
+            applySnapshot(next);
+            showToast(t('toastPetDeleted', { name: displayPetName(pet) }), 2200);
+          } catch {}
+        };
+        delBtn.addEventListener('click', doDelete);
+        delBtn.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter' || ev.key === ' ') doDelete(ev);
+        });
+        thumbWrap.appendChild(delBtn);
+      }
+
       const meta = document.createElement('div');
       meta.className = 'pet-card-meta';
 
@@ -1841,7 +1871,7 @@
 
   async function triggerHatch() {
     const desc = hatchInputEl.value.trim() || 'cute cyberpunk pixel shiba wearing sunglasses';
-    const prompt = `Use the hatch-pet skill to hatch a new custom companion pet for Antigravity Pet: "${desc}"`;
+    const prompt = `Use the hatch-pet skill to hatch a new custom companion pet for AGY Pet: "${desc}"`;
     closeDrawer();
     if (window.sidecar?.agent?.sendMessage && convId()) {
       try {
@@ -1863,6 +1893,72 @@
       triggerHatch();
     }
   });
+
+  if (btnImportPngEl && importPngFileEl) {
+    btnImportPngEl.addEventListener('click', () => {
+      importPngFileEl.click();
+    });
+    if (importPngNameEl) {
+      importPngNameEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.isComposing) {
+          e.preventDefault();
+          importPngFileEl.click();
+        }
+      });
+    }
+    importPngFileEl.addEventListener('change', () => {
+      const file = importPngFileEl.files?.[0];
+      importPngFileEl.value = '';
+      if (!file) return;
+      if (file.size > 4 * 1024 * 1024) {
+        showToast(t('toastImportTooLarge'), 2600);
+        return;
+      }
+      const isSupported =
+        /^image\/(png|webp|jpeg|jpg)$/i.test(file.type || '') ||
+        /\.(png|webp|jpe?g)$/i.test(file.name || '');
+      if (!isSupported) {
+        showToast(t('toastImportFailed'), 2600);
+        return;
+      }
+      const fallbackName = String(file.name || '')
+        .replace(/\.[^.]+$/, '')
+        .replace(/[_-]+/g, ' ')
+        .trim();
+      const petName = (importPngNameEl?.value.trim() || fallbackName || 'My Pet').slice(0, 32);
+      const reader = new FileReader();
+      reader.onload = async () => {
+        let dataUrl = String(reader.result || '');
+        if (!/^data:image\/(png|webp|jpeg|jpg);base64,/i.test(dataUrl)) {
+          const extMatch = /\.(png|webp|jpe?g)$/i.exec(file.name || '');
+          const commaIdx = dataUrl.indexOf(',');
+          if (extMatch && commaIdx !== -1) {
+            const ext = extMatch[1].toLowerCase() === 'jpg' ? 'jpeg' : extMatch[1].toLowerCase();
+            dataUrl = `data:image/${ext};base64,${dataUrl.slice(commaIdx + 1)}`;
+          }
+        }
+        btnImportPngEl.disabled = true;
+        try {
+          const next = await apiPost('/api/pets/upload', {
+            name: petName,
+            dataUrl,
+            conversationId: convId(),
+          });
+          if (importPngNameEl) importPngNameEl.value = '';
+          applySnapshot(next);
+          showToast(t('toastImportedPng', { name: petName }), 2600);
+        } catch {
+          showToast(t('toastImportFailed'), 2600);
+        } finally {
+          btnImportPngEl.disabled = false;
+        }
+      };
+      reader.onerror = () => {
+        showToast(t('toastImportFailed'), 2600);
+      };
+      reader.readAsDataURL(file);
+    });
+  }
 
   // -------------------------------------------------------------------------
   // Native Floating Overlay Controls (Sidecar -> Overlay & Overlay -> JS Bridge)

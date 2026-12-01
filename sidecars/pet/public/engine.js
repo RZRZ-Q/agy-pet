@@ -50,6 +50,7 @@
       this.suppressActivityBubble = false;
 
       this.spriteCache = new Map(); // petId -> CodexSpriteSheet
+      this.singleImageCache = new Map(); // petId -> { img, loaded, error }
       this.sceneImages = new Map(); // sceneKey -> { img, ready, failed }
       this.petsById = new Map();
       this.hasHydratedPet = false;
@@ -219,6 +220,10 @@
           const targetH = Math.min(desired, this.height * 0.94);
           return targetH / 208;
         }
+        if (pet?.kind === 'single_image') {
+          const desired = 128 * sc;
+          return Math.min(desired, this.height * 0.86) / 140;
+        }
         return Math.min(2.15, Math.max(0.7, 1.24 * sc));
       }
       const compact = this.height < 210 || this.width < 260;
@@ -228,6 +233,12 @@
           : Math.min(276, Math.max(156, Math.min(this.height * 0.45, this.width * 0.34)));
         const targetH = Math.min(this.height * 0.88, Math.max(66, base * sc));
         return targetH / 208;
+      }
+      if (pet?.kind === 'single_image') {
+        const base = compact
+          ? Math.min(92, this.height * 0.56)
+          : Math.min(220, Math.max(132, Math.min(this.height * 0.40, this.width * 0.30)));
+        return Math.min(this.height * 0.82, Math.max(56, base * sc)) / 140;
       }
       const baseProc = compact
         ? 0.86
@@ -277,8 +288,16 @@
       const fy = this.mainFootY();
       const pet = this.petsById.get(this.main.petId);
       const scale = this.mainScale();
-      const h = pet?.kind === 'spritesheet' ? Math.round(188 * scale) : Math.round(78 * scale);
-      const w = pet?.kind === 'spritesheet' ? Math.round(118 * scale) : Math.round(74 * scale);
+      const h = pet?.kind === 'spritesheet'
+        ? Math.round(188 * scale)
+        : pet?.kind === 'single_image'
+          ? Math.round(140 * scale)
+          : Math.round(78 * scale);
+      const w = pet?.kind === 'spritesheet'
+        ? Math.round(118 * scale)
+        : pet?.kind === 'single_image'
+          ? Math.round(126 * scale)
+          : Math.round(74 * scale);
       return {
         x: Math.max(0, Math.round(this.main.x - w / 2)),
         y: Math.max(0, Math.round(fy - h)),
@@ -378,6 +397,16 @@
               this.onSpriteLoaded?.(p.id);
             })
           );
+        } else if (p.kind === 'single_image' && !this.singleImageCache.has(p.id)) {
+          const img = new Image();
+          const rec = { img, loaded: false, error: false };
+          img.onload = () => {
+            rec.loaded = true;
+            this.onSpriteLoaded?.(p.id);
+          };
+          img.onerror = () => { rec.error = true; };
+          img.src = tokenUrlFn(p.sheetUrl);
+          this.singleImageCache.set(p.id, rec);
         }
       }
     }
@@ -412,6 +441,21 @@
             timeSec: 0,
             gazeAngle: null,
           });
+          ctx.restore();
+          return;
+        }
+      }
+
+      if (petMeta.kind === 'single_image') {
+        const rec = this.singleImageCache.get(petMeta.id);
+        if (rec && rec.loaded && !rec.error && rec.img.naturalWidth > 0) {
+          const ar = rec.img.naturalWidth / Math.max(1, rec.img.naturalHeight);
+          let dw = 54;
+          let dh = 54;
+          if (ar >= 1) dh = 54 / ar;
+          else dw = 54 * ar;
+          ctx.imageSmoothingEnabled = rec.img.naturalWidth > 256;
+          ctx.drawImage(rec.img, (cssW - dw) / 2, cssH - dh - 4, dw, dh);
           ctx.restore();
           return;
         }
@@ -458,6 +502,20 @@
             timeSec: 0,
             gazeAngle: null,
           });
+          ctx.restore();
+          return;
+        }
+      }
+
+      if (petMeta.kind === 'single_image') {
+        const rec = this.singleImageCache.get(petMeta.id);
+        if (rec && rec.loaded && !rec.error && rec.img.naturalWidth > 0) {
+          const ar = rec.img.naturalWidth / Math.max(1, rec.img.naturalHeight);
+          let dw = 20;
+          let dh = 20;
+          if (ar >= 1) dh = 20 / ar;
+          else dw = 20 * ar;
+          ctx.drawImage(rec.img, (cssW - dw) / 2, (cssH - dh) / 2, dw, dh);
           ctx.restore();
           return;
         }
@@ -1851,6 +1909,71 @@
       ctx.restore();
     }
 
+    #drawSingleImagePet(ctx, img, { x, y, scale, state, facing, timeSec }) {
+      const targetH = 140 * scale;
+      const ar = img.naturalWidth / Math.max(1, img.naturalHeight);
+      const drawH = ar >= 1 ? Math.min(targetH, (targetH * 1.18) / ar) : targetH;
+      const drawW = drawH * ar;
+
+      let hopY = 0;
+      let sx = 1;
+      let sy = 1;
+      let rot = 0;
+      let shakeX = 0;
+
+      if (state === 'walk-left' || state === 'walk-right') {
+        const phase = timeSec * 9.5;
+        const arc = Math.abs(Math.sin(phase));
+        hopY = -arc * 12 * scale;
+        sy = 0.94 + arc * 0.12;
+        sx = 1 / sy;
+        rot = Math.sin(phase) * 0.08;
+      } else if (state === 'jumping') {
+        const phase = (timeSec * 3.6) % 1;
+        const arc = Math.sin(phase * Math.PI);
+        hopY = -arc * 24 * scale;
+        sy = phase < 0.14 || phase > 0.86 ? 0.88 : 1.07;
+        sx = 1 / sy;
+      } else if (state === 'working' || state === 'review') {
+        const bob = Math.abs(Math.sin(timeSec * 5.2));
+        hopY = -bob * 4 * scale;
+        sy = 0.97 + bob * 0.05;
+        sx = 1 / sy;
+        rot = Math.sin(timeSec * 2.6) * 0.04;
+      } else if (state === 'waving') {
+        rot = Math.sin(timeSec * 7.5) * 0.11;
+        sy = 1 + Math.sin(timeSec * 4) * 0.03;
+        sx = 1 / sy;
+      } else if (state === 'waiting') {
+        rot = Math.sin(timeSec * 2.1) * 0.05;
+        sy = 1 + Math.sin(timeSec * 2.4) * 0.025;
+        sx = 1 / sy;
+      } else if (state === 'sleeping') {
+        sy = 0.90 + Math.sin(timeSec * 1.5) * 0.028;
+        sx = 1.08 - Math.sin(timeSec * 1.5) * 0.02;
+      } else if (state === 'failed') {
+        shakeX = Math.sin(timeSec * 28) * 3.5 * scale;
+        rot = Math.sin(timeSec * 28) * 0.05;
+      } else {
+        // Gentle organic idle breathing + subtle cursor-follow lean
+        sy = 1 + Math.sin(timeSec * 2.4) * 0.032;
+        sx = 1 / sy;
+        if (this.pointer.inside || this.pointer.globalActive) {
+          const dx = this.pointer.x - x;
+          rot = Math.max(-0.05, Math.min(0.05, dx / 1800));
+        }
+      }
+
+      ctx.save();
+      ctx.translate(x + shakeX, y + hopY);
+      ctx.rotate(rot);
+      ctx.scale((facing < 0 ? -1 : 1) * sx, sy);
+      ctx.imageSmoothingEnabled = img.naturalWidth > 256;
+      ctx.drawImage(img, -drawW / 2, -drawH, drawW, drawH);
+      ctx.restore();
+      return y - drawH + hopY;
+    }
+
     #renderMainPet(ctx) {
       const fy = this.mainFootY();
       const baseMood = this.effectiveMainMood();
@@ -1860,12 +1983,38 @@
 
       const petMeta = this.petsById.get(this.main.petId);
       const scale = this.mainScale();
-      const shadowRx = petMeta?.kind === 'spritesheet' ? Math.round(46 * scale) : Math.round(26 * scale);
+      const shadowRx = petMeta?.kind === 'spritesheet'
+        ? Math.round(46 * scale)
+        : petMeta?.kind === 'single_image'
+          ? Math.round(38 * scale)
+          : Math.round(26 * scale);
       this.#drawShadow(ctx, this.main.x, fy, Math.max(20, shadowRx));
 
       let topY = fy - 76;
 
-      if (petMeta?.kind === 'spritesheet') {
+      if (petMeta?.kind === 'single_image') {
+        const rec = this.singleImageCache.get(petMeta.id);
+        if (rec && rec.loaded && !rec.error && rec.img.naturalWidth > 0) {
+          topY = this.#drawSingleImagePet(ctx, rec.img, {
+            x: this.main.x,
+            y: fy,
+            scale,
+            state: animState,
+            facing: this.main.facing,
+            timeSec: this.timeSec,
+          });
+        } else {
+          drawProceduralPet(ctx, {
+            species: 'cat',
+            x: this.main.x,
+            y: fy,
+            scale: 1,
+            state: animState,
+            facing: this.main.facing,
+            timeSec: this.timeSec,
+          });
+        }
+      } else if (petMeta?.kind === 'spritesheet') {
         const sheet = this.spriteCache.get(petMeta.id);
         let gazeAngle = null;
         const gazeFresh = (this.timeSec - this.pointer.lastMoveSec) < (this.pointer.inside ? 1.8 : 1.35);

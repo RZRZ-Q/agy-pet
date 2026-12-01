@@ -1,5 +1,5 @@
 /**
- * Lightweight EN / ZH i18n for Antigravity Pet.
+ * Lightweight EN / ZH i18n for AGY Pet.
  */
 (function (scope) {
   const params = new URLSearchParams(typeof location !== 'undefined' ? location.search : '');
@@ -9,7 +9,7 @@
 
   const DICT = {
     en: {
-      appTitle: 'Antigravity Pet',
+      appTitle: 'AGY Pet',
       feedBtn: 'Treat',
       feedTitle: 'Drop a treat (+XP, +Affinity)',
       patBtn: 'Pat',
@@ -26,6 +26,11 @@
       sectionScene: 'Stage',
       sectionSwarm: 'Multi-Agent',
       sectionTest: 'Preview Motion',
+      sectionImportPng: 'Import 1-PNG Companion',
+      importPngNamePlaceholder: 'Companion name (optional)...',
+      importPngAction: 'Upload PNG / WebP',
+      importPngHint: 'Drop any static PNG/WebP — instant breathing, hopping & mood animations.',
+      deletePetTitle: 'Remove custom companion',
       sectionHatch: 'Hatch Custom Pet',
       sceneMinimal: 'Studio',
       sceneDesk: 'Desk',
@@ -57,6 +62,10 @@
       toastFeed: 'Yummy treat · +8 XP',
       toastHatchSent: 'Sent /hatch-pet request to Antigravity',
       toastHatchCopied: 'Copied /hatch-pet prompt to clipboard',
+      toastImportedPng: 'Imported "{name}" — ready to play!',
+      toastImportTooLarge: 'Image must be under 4 MB',
+      toastImportFailed: 'Import failed — please upload a PNG, WebP, or JPG',
+      toastPetDeleted: 'Removed "{name}"',
       toastOverlayOn: 'Floating companion opened — right-click for menu',
       toastOverlayOff: 'Floating companion closed',
       toastJumped: 'Switched to "{title}"',
@@ -111,7 +120,7 @@
       bubbleIdle: ['Watching your cursor~', 'Ready when you are', 'Take a quick stretch'],
     },
     zh: {
-      appTitle: 'Antigravity Pet',
+      appTitle: 'AGY Pet',
       feedBtn: '投喂',
       feedTitle: '丢一个小零食（+XP，+亲密度）',
       patBtn: '摸摸',
@@ -128,6 +137,11 @@
       sectionScene: '背景舞台',
       sectionSwarm: '多 Agent 伴宠',
       sectionTest: '动作预览',
+      sectionImportPng: '单图秒变动态宠',
+      importPngNamePlaceholder: '伙伴名字（可选，默认取文件名）...',
+      importPngAction: '上传 PNG / WebP',
+      importPngHint: '上传任意静态 PNG/WebP，秒变带呼吸、跳跃与状态反应的弹性动态宠。',
+      deletePetTitle: '删除此自定义伙伴',
       sectionHatch: 'AI 现场孵宠',
       sceneMinimal: '极简',
       sceneDesk: '书桌',
@@ -159,6 +173,10 @@
       toastFeed: '投喂成功 · +8 XP',
       toastHatchSent: '已发送 /hatch-pet 指令到 Antigravity',
       toastHatchCopied: '已复制孵宠指令，粘贴进对话即可开始',
+      toastImportedPng: '已导入「{name}」并设为当前伙伴',
+      toastImportTooLarge: '图片大小不能超过 4 MB',
+      toastImportFailed: '导入失败，请上传 PNG / WebP / JPG 图片',
+      toastPetDeleted: '已删除「{name}」',
       toastOverlayOn: '已开启悬浮宠，拖动定位 · 右键菜单',
       toastOverlayOff: '已关闭悬浮宠',
       toastJumped: '已切换到「{title}」',
